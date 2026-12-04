@@ -1,0 +1,7 @@
+# Clear a stray CFLAGS/CPPFLAGS (e.g. `-I/include`) that some shells export and
+# that breaks the bundled-SQLite C compile. Applies to any `cargo` run in this
+# crate, so `cargo check`/`cargo test` work even outside the wrapper script.
+[env]
+CFLAGS = { value = "", force = true }
+CPPFLAGS = { value = "", force = true }
+MACOSX_DEPLOYMENT_TARGET = { value = "11.0", force = true }

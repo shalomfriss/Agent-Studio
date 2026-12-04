@@ -1,0 +1,15 @@
+# Node
+node_modules/
+dist/
+*.log
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Local data / editor
+.DS_Store
+.vscode/
+*.local
+agent-studio.db
+agent-studio.db-*

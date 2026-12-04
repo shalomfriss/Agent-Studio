@@ -1,0 +1,84 @@
+/*
+ * Design tokens — the single source of theme truth.
+ * Components reference var(--token); they never hard-code theme values, so the
+ * whole app re-skins by swapping these (ADR-005).
+ *
+ * Theme: near-black surfaces with a single orange accent — flat, minimal, subtle
+ * borders, soft corners. Orange is reserved for brand marks, primary actions,
+ * links, focus and status; selection/hover stay neutral.
+ */
+:root {
+  /* Surfaces, darkest → lightest */
+  --color-base: #0a0a0a; /* window / outermost */
+  --color-rail: #0e0e0e; /* navigation + top bar (darkest usable) */
+  --color-canvas: #131313; /* main content area */
+  --color-panel: #181818; /* cards, inspector, lists */
+  --color-raised: #202020; /* inputs, selected rows, raised surfaces */
+
+  --color-text: #ededed;
+  --color-accent: #f2641e; /* orange */
+  --color-success: #3ecf8e;
+  --color-warning: #e0a23a;
+  --color-border: #272727;
+
+  /* Derived / state colors */
+  --color-text-muted: #9b9b9b;
+  --color-text-faint: #6a6a6a;
+  --color-accent-weak: rgba(242, 100, 30, 0.14);
+  --color-accent-border: rgba(242, 100, 30, 0.5);
+  --color-success-weak: rgba(62, 207, 142, 0.14);
+  --color-warning-weak: rgba(224, 162, 58, 0.14);
+  --color-danger: #f87171;
+  --color-danger-weak: rgba(248, 113, 113, 0.14);
+  --color-hover: rgba(255, 255, 255, 0.045);
+  --color-active: rgba(255, 255, 255, 0.065); /* neutral selection, not orange */
+  --color-on-accent: #0b0b0b; /* text on an orange fill */
+
+  /* Dotted grid texture (Factory-style illustration/empty areas) */
+  --dotgrid: radial-gradient(var(--color-border) 1px, transparent 1px);
+
+  /* Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  --fs-title: 24px;
+  --fs-heading: 18px;
+  --fs-label: 14px;
+  --fs-body: 13px;
+  --fs-meta: 12px;
+  --fs-micro: 11px;
+
+  /* Spacing — 4px base grid */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  /* Shape — barely-there corners (crisp, near-square) */
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+  --border: 1px solid var(--color-border);
+
+  /* Layout rails */
+  --h-topbar: 52px;
+  --w-navrail: 232px;
+  --w-sectionrail: 196px;
+  --w-inspector: 312px;
+
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.5);
+
+  color-scheme: dark;
+}
+
+/* Honor reduced-motion preferences (accessibility). */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

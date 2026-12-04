@@ -1,0 +1,35 @@
+{
+  "name": "agent-studio",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "A universal, composable AI agent builder and execution harness (Tauri + React + Rust).",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "bash scripts/tauri.sh",
+    "test": "vitest run --passWithNoTests",
+    "test:watch": "vitest",
+    "test:rust": "bash -c 'cd src-tauri && PATH=\"$HOME/.cargo/bin:$PATH\" SDKROOT=\"$(xcrun --show-sdk-path)\" CFLAGS= CPPFLAGS= cargo test'",
+    "test:all": "bash scripts/test.sh"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.1.1",
+    "@tauri-apps/plugin-dialog": "^2.2.0",
+    "@xyflow/react": "^13.0.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}
