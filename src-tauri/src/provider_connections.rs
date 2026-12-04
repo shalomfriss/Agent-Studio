@@ -248,6 +248,12 @@ pub async fn set_default(pool: &SqlitePool, provider: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Clear the default provider so runs use the offline fake adapter again.
+pub async fn clear_default(pool: &SqlitePool) -> AppResult<()> {
+    sqlx::query("UPDATE provider_connections SET is_default = 0").execute(pool).await?;
+    Ok(())
+}
+
 /// The default connected provider, if it is actually usable (key present for
 /// API, binary detected for CLI).
 pub async fn default_connection(pool: &SqlitePool) -> Option<DefaultModel> {

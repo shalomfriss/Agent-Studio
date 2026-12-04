@@ -179,6 +179,10 @@ export const api = {
     return call("set_default_provider", { provider });
   },
 
+  clearDefaultProvider(): Promise<void> {
+    return call("clear_default_provider");
+  },
+
   testProvider(provider: string): Promise<string> {
     return call("test_provider", { provider });
   },
@@ -209,6 +213,20 @@ export async function onRunEvent(
 ): Promise<() => void> {
   const unlisten = await listen<RunEventEnvelope>("run-event", (e) => {
     if (e.payload.runId === runId) cb(e.payload.event);
+  });
+  return unlisten;
+}
+
+/**
+ * Subscribe to live run events for ALL runs (the callback receives the run id).
+ * Used by the workflow playground to fold child agent-run events (model output,
+ * tool calls, evaluations) into each node's trace. Returns an unsubscribe fn.
+ */
+export async function onAnyRunEvent(
+  cb: (runId: string, event: RunEventDto) => void
+): Promise<() => void> {
+  const unlisten = await listen<RunEventEnvelope>("run-event", (e) => {
+    cb(e.payload.runId, e.payload.event);
   });
   return unlisten;
 }

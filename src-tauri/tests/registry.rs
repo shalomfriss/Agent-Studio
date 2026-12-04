@@ -18,6 +18,48 @@ fn set(body: &mut Value, k: &str, v: Value) {
     body.as_object_mut().unwrap().insert(k.to_string(), v);
 }
 
+// Issue #1: MCP is its own resource kind. A stdio server needs a command; an
+// http server needs a url; missing either blocks publish.
+#[tokio::test]
+async fn mcp_server_validation_and_publish() {
+    let pool = fresh_pool().await;
+    let d = registry::create(&pool, ResourceKind::Mcp, "Filesystem").await.unwrap();
+
+    // Default template is stdio with an empty command → publish blocked.
+    let err = registry::publish(&pool, &d.id).await.unwrap_err();
+    assert_eq!(err.code, agent_studio_lib::error::ErrorCode::Unprocessable);
+
+    // Fill in a command → publishes.
+    let mut body = d.body.clone();
+    set(&mut body, "command", json!("npx"));
+    set(&mut body, "args", json!(["-y", "@modelcontextprotocol/server-filesystem"]));
+    registry::save_draft(&pool, &d.id, d.revision, body).await.unwrap();
+    let pr = registry::publish(&pool, &d.id).await.unwrap();
+    assert_eq!(pr.version, "1.0.0");
+
+    // MCP servers list separately from tools.
+    let mcp = registry::list(&pool, Some(ResourceKind::Mcp), None, None).await.unwrap();
+    let tools = registry::list(&pool, Some(ResourceKind::Tool), None, None).await.unwrap();
+    assert_eq!(mcp.len(), 1);
+    assert_eq!(tools.len(), 0);
+}
+
+// Issue #1: a tool can carry attached files, preserved through publish.
+#[tokio::test]
+async fn tool_files_persist_through_publish() {
+    let pool = fresh_pool().await;
+    let d = registry::create(&pool, ResourceKind::Tool, "run_script").await.unwrap();
+    let mut body = d.body.clone();
+    set(&mut body, "files", json!([{ "artifactId": "art_1", "path": "impl.py", "mimeType": "text/x-python" }]));
+    registry::save_draft(&pool, &d.id, d.revision, body).await.unwrap();
+    registry::publish(&pool, &d.id).await.unwrap();
+
+    let reopened = registry::get(&pool, &d.id).await.unwrap();
+    let files = reopened.body.pointer("/files").unwrap().as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].pointer("/path").unwrap().as_str().unwrap(), "impl.py");
+}
+
 /// Publish a fake model profile and return (id, version).
 async fn publish_model(pool: &SqlitePool) -> (String, String) {
     let d = registry::create(pool, ResourceKind::Model, "Test Model").await.unwrap();

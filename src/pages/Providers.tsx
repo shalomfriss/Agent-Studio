@@ -59,7 +59,7 @@ export function Providers() {
         {api_.map((p) => (
           <ProviderCard key={p.provider} conn={p} onChange={refresh} />
         ))}
-        <OfflineCard anyDefault={anyDefault} />
+        <OfflineCard anyDefault={anyDefault} onChange={refresh} />
       </div>
 
       <div className="panel" style={{ marginTop: "var(--sp-4)" }}>
@@ -171,17 +171,38 @@ function ProviderCard({ conn, onChange }: { conn: ProviderConnection; onChange: 
   );
 }
 
-function OfflineCard({ anyDefault }: { anyDefault: boolean }) {
+function OfflineCard({ anyDefault, onChange }: { anyDefault: boolean; onChange: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  async function useOffline() {
+    setBusy(true);
+    try {
+      await api.clearDefaultProvider();
+      toast.success("Switched to the offline adapter");
+      onChange();
+    } catch (e) {
+      toast.error(toAppError(e).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div className="providercard providercard--offline">
       <div className="providercard__head">
         <span className="providercard__name">Offline (deterministic)</span>
-        {anyDefault ? <Badge tone="neutral">Inactive</Badge> : <Badge tone="warning">In use</Badge>}
+        {anyDefault ? <Badge tone="neutral">Inactive</Badge> : <Badge tone="warning">Default</Badge>}
       </div>
       <p className="providercard__console">
-        The built-in fake adapter — no network, no credentials. Used for the test suite and the no-key demo.{" "}
-        {anyDefault ? "A real provider is the default, so this isn’t used." : "Connect a provider to run agents on real models."}
+        The built-in fake adapter — no network, no credentials. Always works, so it’s the reliable fallback if a
+        connected provider is failing.
       </p>
+      {anyDefault && (
+        <div className="providercard__actions">
+          <Button onClick={useOffline} disabled={busy}>
+            Use offline (make default)
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

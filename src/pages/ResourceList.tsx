@@ -11,7 +11,8 @@ import { useToast } from "../lib/toast";
 const KIND_LABEL: Record<ResourceKind, string> = {
   agent: "Agents",
   skill: "Skills",
-  tool: "Tools & MCP",
+  tool: "Tools",
+  mcp: "MCP Servers",
   model: "Models",
   workflow: "Workflows",
   evaluator: "Evaluators",
@@ -22,6 +23,7 @@ const EDIT_ROUTE: Record<ResourceKind, string> = {
   agent: "agents",
   skill: "skills",
   tool: "tools",
+  mcp: "mcp",
   model: "models",
   workflow: "workflows",
   evaluator: "evaluators",
@@ -94,7 +96,7 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
       <div className="page__head">
         <h1 className="page__title">{KIND_LABEL[kind]}</h1>
         <Button variant="primary" onClick={create}>
-          + New {kind}
+          + New {kind === "mcp" ? "MCP server" : kind}
         </Button>
       </div>
 
@@ -155,6 +157,19 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
                 <td className="mono">{item.latestVersion ?? "—"}</td>
                 <td className="list__muted">{formatDate(item.updatedAt)}</td>
                 <td className="list__actions">
+                  {kind === "workflow" && (
+                    <button
+                      className="iconbtn iconbtn--run"
+                      title="Run workflow"
+                      aria-label={`Run ${item.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/workflow-run/${item.id}`);
+                      }}
+                    >
+                      ▶
+                    </button>
+                  )}
                   <button className="link" onClick={(e) => clone(item.id, e)}>
                     Clone
                   </button>

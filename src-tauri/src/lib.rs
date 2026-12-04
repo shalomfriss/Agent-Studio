@@ -99,6 +99,7 @@ pub fn run() {
             commands::connect_provider,
             commands::disconnect_provider,
             commands::set_default_provider,
+            commands::clear_default_provider,
             commands::test_provider,
             commands::create_artifact,
             commands::get_artifact_text,

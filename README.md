@@ -213,6 +213,7 @@ If you run `cargo` directly and hit `'stdio.h' file not found`, prepend:
 - **Real providers**: API adapters (Claude, OpenAI) with multi-turn tool calling, **and local CLI providers** (`claude`, `codex`) that use your own CLI login — no key. Connect/set-default under **Providers**; the default provider runs every agent.
 - **Skills + knowledge at run time**: an agent's always-on skills (SKILL.md + attached resource files) and attached knowledge sources are retrieved into the run context (as untrusted data) and reported on the trace (`context.assembled`).
 - **Drag-and-drop skill resources**; **knowledge-source** editor; **concurrent or sequential** workflow execution.
+- **Intuitive workflow canvas**: drag nodes from the palette, connect a node's right port to the next node's left port to chain output→input, mark one node **START** (runs first, prompts for input) and one **FINISH** (its output is the result), and delete nodes/connections (buttons or Delete key). The run input accepts **text, attached files, and URLs**, fed to the start node and chained onward.
 | 5 ✅ | Hardening: path/egress policy, workspace isolation, prompt-injection + secret-redaction + approval-replay + reconnect tests, run-registry cleanup, accessibility (skip link, focus, labels, list-based graph alternative), packaging + reproducible demo |
 
 **Post-MVP extension points** (explicitly out of scope, per the spec): marketplace/

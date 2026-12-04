@@ -10,6 +10,7 @@ import { ResourceList } from "./pages/ResourceList";
 import { AgentEditor } from "./pages/AgentEditor";
 import { SkillEditor } from "./pages/SkillEditor";
 import { ToolEditor } from "./pages/ToolEditor";
+import { McpEditor } from "./pages/McpEditor";
 import { ModelEditor } from "./pages/ModelEditor";
 import { Playground } from "./pages/Playground";
 import { Executions, ExecutionDetail } from "./pages/Executions";
@@ -35,6 +36,8 @@ const router = createHashRouter([
       { path: "skills/:id", element: <SkillEditor /> },
       { path: "tools", element: <ResourceList kind="tool" /> },
       { path: "tools/:id", element: <ToolEditor /> },
+      { path: "mcp", element: <ResourceList kind="mcp" /> },
+      { path: "mcp/:id", element: <McpEditor /> },
       { path: "models", element: <ResourceList kind="model" /> },
       { path: "models/:id", element: <ModelEditor /> },
       { path: "providers", element: <Providers /> },

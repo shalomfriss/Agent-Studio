@@ -359,10 +359,11 @@ pub fn build_cli_prompt(conv: &Conversation, output_schema: &Value) -> String {
     p
 }
 
-/// Run a local CLI with the prompt on stdin, in a neutral working directory so
-/// it cannot touch the user's project files. Times out after 120s.
+/// Run a local CLI with the prompt as a trailing argument (the documented
+/// non-interactive form: `claude -p "<prompt>"`, `codex exec "<prompt>"`), in a
+/// neutral working directory so it cannot touch the user's project files.
+/// Times out after 120s.
 async fn run_cli(binary: &str, model_id: &str, prompt: &str) -> AppResult<String> {
-    use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
 
     if !binary_available(binary) {
@@ -372,40 +373,36 @@ async fn run_cli(binary: &str, model_id: &str, prompt: &str) -> AppResult<String
     }
 
     let mut cmd = Command::new(binary);
-    // Non-interactive / print mode per CLI. These flags target the current
-    // Claude Code and Codex CLIs; adjust if your version differs.
+    // Non-interactive print/exec mode per CLI. These target current Claude Code
+    // and Codex CLIs; adjust if your version differs.
     match binary {
         "claude" => {
-            cmd.arg("-p");
+            cmd.arg("--print");
             if !model_id.is_empty() {
                 cmd.args(["--model", model_id]);
             }
+            cmd.arg(prompt);
         }
         "codex" => {
-            cmd.arg("exec");
+            // `exec` is non-interactive. `--skip-git-repo-check` lets it run from
+            // our neutral working directory (otherwise it refuses outside a
+            // trusted git repo). The prompt is the trailing positional arg.
+            cmd.arg("exec").arg("--skip-git-repo-check");
             if !model_id.is_empty() {
                 cmd.args(["--model", model_id]);
             }
-            cmd.arg("-"); // read prompt from stdin
+            cmd.arg(prompt);
         }
-        _ => {}
+        _ => return Err(AppError::bad_request(format!("unsupported CLI '{binary}'"))),
     }
     cmd.current_dir(std::env::temp_dir());
-    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| AppError::internal(format!("could not start '{binary}': {e}")))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(prompt.as_bytes())
-            .await
-            .map_err(|e| AppError::internal(format!("writing to '{binary}' stdin: {e}")))?;
-        drop(stdin); // close so the CLI sees EOF
-    }
 
     let output = tokio::time::timeout(std::time::Duration::from_secs(120), child.wait_with_output())
         .await

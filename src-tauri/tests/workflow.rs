@@ -224,6 +224,79 @@ async fn run_fanout(max_concurrency: u64) {
     assert_eq!(store::list_child_runs(&pool, &detail.id).await.unwrap().len(), 3);
 }
 
+// The seeded "Research pipeline" workflow runs end to end (what the UI does).
+#[tokio::test]
+async fn seeded_research_pipeline_runs() {
+    let pool = fresh_pool().await;
+    seed::seed_if_empty(&pool).await.unwrap();
+    let wfs = registry::list(&pool, Some(ResourceKind::Workflow), None, None).await.unwrap();
+    assert_eq!(wfs.len(), 1, "expected the seeded workflow");
+    let body = registry::get(&pool, &wfs[0].id).await.unwrap().body;
+    // Rich run input (text + files + URLs) flows to the start node and chains on.
+    let input = json!({
+        "text": "summarize this",
+        "files": [{ "artifactId": "art_x", "name": "notes.txt", "mimeType": "text/plain" }],
+        "urls": ["https://example.com/report"]
+    });
+    let detail = run_workflow(&pool, body, input).await;
+    assert_eq!(detail.status, "succeeded", "error: {:?}", detail.error);
+}
+
+// A failing agent node surfaces the child run's real error (not a generic one).
+#[tokio::test]
+async fn agent_node_failure_surfaces_root_cause() {
+    let pool = fresh_pool().await;
+    let model = seeded_model(&pool).await;
+    // Agent requires "needed"; the workflow feeds it the wrong field.
+    let strict_in = json!({ "type": "object", "required": ["needed"], "properties": { "needed": { "type": "string" } }, "additionalProperties": false });
+    let (agent, av) = publish_agent(&pool, "Strict", strict_in, json!({ "type": "object", "additionalProperties": true }), &model).await;
+
+    let wf = json!({
+        "name": "Broken",
+        "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } },
+        "outputSchema": { "type": "object", "additionalProperties": true },
+        "nodes": [
+            { "id": "input", "type": "input" },
+            { "id": "s", "type": "agent", "agent": { "id": agent, "version": av } },
+            { "id": "output", "type": "output" }
+        ],
+        "edges": [
+            { "id": "e1", "from": { "nodeId": "input", "path": "/text" }, "to": { "nodeId": "s", "port": "text" } },
+            { "id": "e2", "from": { "nodeId": "s" }, "to": { "nodeId": "output" } }
+        ],
+        "maxConcurrency": 4
+    });
+    let detail = run_workflow(&pool, wf, json!({ "text": "hi" })).await;
+    assert_eq!(detail.status, "failed");
+    // The workflow's terminal error carries the child's real code + message.
+    let err = detail.error.unwrap();
+    assert_eq!(err.pointer("/code").unwrap().as_str().unwrap(), "input_invalid");
+    assert!(err.pointer("/message").unwrap().as_str().unwrap().contains("schema validation"));
+}
+
+// A node explicitly marked start receives the workflow input; marked finish
+// produces the workflow output — no input/output nodes required.
+#[tokio::test]
+async fn marked_start_agent_receives_input() {
+    let pool = fresh_pool().await;
+    let model = seeded_model(&pool).await;
+    let permissive = json!({ "type": "object", "additionalProperties": true });
+    let out_schema = json!({ "type": "object", "required": ["summary"], "properties": { "summary": { "type": "string" } }, "additionalProperties": true });
+    let (agent, av) = publish_agent(&pool, "Solo", permissive, out_schema, &model).await;
+
+    let wf = json!({
+        "name": "Solo pipeline",
+        "inputSchema": { "type": "object", "additionalProperties": true },
+        "outputSchema": { "type": "object", "additionalProperties": true },
+        "nodes": [ { "id": "a", "type": "agent", "agent": { "id": agent, "version": av }, "start": true, "finish": true } ],
+        "edges": [],
+        "maxConcurrency": 1
+    });
+    let detail = run_workflow(&pool, wf, json!({ "text": "hello" })).await;
+    assert_eq!(detail.status, "succeeded", "error: {:?}", detail.error);
+    assert!(detail.output.unwrap().get("summary").is_some());
+}
+
 // Concurrent execution model: three independent agents run in one wave.
 #[tokio::test]
 async fn concurrent_fanout_executes_all_branches() {

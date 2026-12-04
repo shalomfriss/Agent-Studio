@@ -24,7 +24,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { JsonObject, ResourceSummary, WorkflowBody, WorkflowNodeType } from "../../lib/types";
-import { Field, TextInput, Select } from "../ui/controls";
+import { Field, TextInput, Select, Button } from "../ui/controls";
 import { JsonEditor } from "../ui/JsonEditor";
 
 interface StudioData extends Record<string, unknown> {
@@ -32,6 +32,8 @@ interface StudioData extends Record<string, unknown> {
   label: string;
   agent?: { id: string; version: string | null };
   config?: JsonObject;
+  start?: boolean;
+  finish?: boolean;
 }
 type StudioNode = Node<StudioData, "studio">;
 interface EdgeData extends Record<string, unknown> {
@@ -58,7 +60,7 @@ function toFlow(body: WorkflowBody): { nodes: StudioNode[]; edges: StudioEdge[] 
     id: n.id,
     type: "studio",
     position: n.position ?? { x: 80 + (i % 3) * 220, y: 60 + Math.floor(i / 3) * 140 },
-    data: { kind: n.type, label: n.label ?? n.id, agent: n.agent, config: n.config },
+    data: { kind: n.type, label: n.label ?? n.id, agent: n.agent, config: n.config, start: n.start, finish: n.finish },
   }));
   const edges: StudioEdge[] = (body.edges ?? []).map((e) => ({
     id: e.id,
@@ -83,6 +85,8 @@ function toBody(base: WorkflowBody, nodes: StudioNode[], edges: StudioEdge[]): W
       agent: n.data.agent,
       config: n.data.config,
       position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+      ...(n.data.start ? { start: true } : {}),
+      ...(n.data.finish ? { finish: true } : {}),
     })),
     edges: edges.map((e) => ({
       id: e.id,
@@ -97,9 +101,17 @@ function toBody(base: WorkflowBody, nodes: StudioNode[], edges: StudioEdge[]): W
 
 function StudioNodeView({ data, selected }: NodeProps<StudioNode>) {
   const kind = data.kind;
+  const isStart = data.start || kind === "input";
+  const isFinish = data.finish || kind === "output";
   return (
-    <div className={`wfrf-node wfrf-node--${kind}${selected ? " is-selected" : ""}`}>
+    <div className={`wfrf-node wfrf-node--${kind}${selected ? " is-selected" : ""}${isStart ? " is-start" : ""}${isFinish ? " is-finish" : ""}`}>
       {kind !== "input" && <Handle type="target" position={Position.Left} id="in" />}
+      {(isStart || isFinish) && (
+        <div className="wfrf-node__roles">
+          {isStart && <span className="wfrf-role wfrf-role--start">▶ START</span>}
+          {isFinish && <span className="wfrf-role wfrf-role--finish">■ FINISH</span>}
+        </div>
+      )}
       <div className="wfrf-node__label">{data.label}</div>
       <div className="wfrf-node__type">{kind}</div>
       {kind === "condition" ? (
@@ -197,6 +209,38 @@ function Canvas({
     [setEdges]
   );
 
+  // Toggle start/finish. There is a single start and a single finish, so turning
+  // one on clears it on every other node.
+  const setRole = useCallback(
+    (id: string, role: "start" | "finish", on: boolean) => {
+      setNodes((ns) =>
+        ns.map((n) => {
+          const mine = n.id === id;
+          const value = mine ? on : on ? false : (n.data[role] as boolean | undefined);
+          return { ...n, data: { ...n.data, [role]: value } };
+        })
+      );
+    },
+    [setNodes]
+  );
+
+  const deleteNode = useCallback(
+    (id: string) => {
+      setNodes((ns) => ns.filter((n) => n.id !== id));
+      setEdges((es) => es.filter((e) => e.source !== id && e.target !== id));
+      setSelNode(null);
+    },
+    [setNodes, setEdges]
+  );
+
+  const deleteEdge = useCallback(
+    (id: string) => {
+      setEdges((es) => es.filter((e) => e.id !== id));
+      setSelEdge(null);
+    },
+    [setEdges]
+  );
+
   const selectedNode = nodes.find((n) => n.id === selNode) ?? null;
   const selectedEdge = edges.find((e) => e.id === selEdge) ?? null;
 
@@ -245,13 +289,28 @@ function Canvas({
 
       <aside className="wfcanvas__inspector">
         {selectedNode ? (
-          <NodeInspector node={selectedNode} agents={agents} onPatch={(p) => patchNode(selectedNode.id, p)} />
+          <NodeInspector
+            node={selectedNode}
+            agents={agents}
+            onPatch={(p) => patchNode(selectedNode.id, p)}
+            onRole={(role, on) => setRole(selectedNode.id, role, on)}
+            onDelete={() => deleteNode(selectedNode.id)}
+          />
         ) : selectedEdge ? (
-          <EdgeInspector edge={selectedEdge} nodes={nodes} onPatch={(p) => patchEdge(selectedEdge.id, p)} />
+          <EdgeInspector
+            edge={selectedEdge}
+            nodes={nodes}
+            onPatch={(p) => patchEdge(selectedEdge.id, p)}
+            onDelete={() => deleteEdge(selectedEdge.id)}
+          />
         ) : (
           <div className="wfcanvas__empty">
             <div className="composition__title">INSPECTOR</div>
-            <p className="form__hint" style={{ margin: 0 }}>Select a node or edge to edit it. Drag from the palette to add nodes; drag between ports to connect.</p>
+            <p className="form__hint" style={{ margin: 0 }}>
+              Select a node or edge to edit it. Drag from the palette to add nodes; drag a node’s right port to the
+              next node’s left port to chain them. Mark one node <strong>START</strong> and one <strong>FINISH</strong>.
+              Press <span className="mono">Delete</span> or use the buttons to remove a node or connection.
+            </p>
           </div>
         )}
       </aside>
@@ -259,11 +318,49 @@ function Canvas({
   );
 }
 
-function NodeInspector({ node, agents, onPatch }: { node: StudioNode; agents: ResourceSummary[]; onPatch: (p: Partial<StudioData>) => void }) {
+function NodeInspector({
+  node,
+  agents,
+  onPatch,
+  onRole,
+  onDelete,
+}: {
+  node: StudioNode;
+  agents: ResourceSummary[];
+  onPatch: (p: Partial<StudioData>) => void;
+  onRole: (role: "start" | "finish", on: boolean) => void;
+  onDelete: () => void;
+}) {
   const d = node.data;
+  const isStart = d.start || d.kind === "input";
+  const isFinish = d.finish || d.kind === "output";
   return (
     <div>
       <div className="composition__title">{d.kind.toUpperCase()} NODE</div>
+
+      <div className="wfrole-toggles">
+        <button
+          className={`btn btn--${d.start ? "primary" : "default"}`}
+          onClick={() => onRole("start", !d.start)}
+          title="Execution begins here and receives the run input"
+        >
+          {d.start ? "✓ Start" : "Set as start"}
+        </button>
+        <button
+          className={`btn btn--${d.finish ? "primary" : "default"}`}
+          onClick={() => onRole("finish", !d.finish)}
+          title="This node's output is the workflow result"
+        >
+          {d.finish ? "✓ Finish" : "Set as finish"}
+        </button>
+      </div>
+      {(isStart || isFinish) && (
+        <p className="form__hint" style={{ marginTop: 0 }}>
+          {isStart && "Runs first; the run prompts for input here. "}
+          {isFinish && "Its output is the final result."}
+        </p>
+      )}
+
       <Field label="Label">
         <TextInput value={d.label} onChange={(e) => onPatch({ label: e.target.value })} />
       </Field>
@@ -296,11 +393,27 @@ function NodeInspector({ node, agents, onPatch }: { node: StudioNode; agents: Re
           <JsonEditor value={((d.config as JsonObject)?.mapping ?? {}) as any} onChange={(v) => onPatch({ config: { ...(d.config ?? {}), mapping: v as JsonObject } })} rows={6} ariaLabel="Transform mapping" />
         </Field>
       )}
+
+      <div className="wfcanvas__delete">
+        <Button variant="danger" onClick={onDelete}>
+          Delete node
+        </Button>
+      </div>
     </div>
   );
 }
 
-function EdgeInspector({ edge, nodes, onPatch }: { edge: StudioEdge; nodes: StudioNode[]; onPatch: (p: Partial<EdgeData>) => void }) {
+function EdgeInspector({
+  edge,
+  nodes,
+  onPatch,
+  onDelete,
+}: {
+  edge: StudioEdge;
+  nodes: StudioNode[];
+  onPatch: (p: Partial<EdgeData>) => void;
+  onDelete: () => void;
+}) {
   const from = nodes.find((n) => n.id === edge.source);
   const to = nodes.find((n) => n.id === edge.target);
   return (
@@ -324,6 +437,11 @@ function EdgeInspector({ edge, nodes, onPatch }: { edge: StudioEdge; nodes: Stud
           </Select>
         </Field>
       )}
+      <div className="wfcanvas__delete">
+        <Button variant="danger" onClick={onDelete}>
+          Delete connection
+        </Button>
+      </div>
     </div>
   );
 }

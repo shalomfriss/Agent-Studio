@@ -463,6 +463,11 @@ pub async fn set_default_provider(state: State<'_, AppState>, provider: String) 
 }
 
 #[tauri::command]
+pub async fn clear_default_provider(state: State<'_, AppState>) -> AppResult<()> {
+    crate::provider_connections::clear_default(&state.pool).await
+}
+
+#[tauri::command]
 pub async fn test_provider(state: State<'_, AppState>, provider: String) -> AppResult<String> {
     crate::provider_connections::test(&state.pool, &provider).await
 }
