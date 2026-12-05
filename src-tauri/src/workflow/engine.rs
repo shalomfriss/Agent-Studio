@@ -201,6 +201,22 @@ fn edge_active(edge: &Edge, state: &HashMap<String, Outcome>, branch: &HashMap<S
     }
 }
 
+/// Relax an agent snapshot's top-level input schema to allow additional
+/// properties, so a workflow can feed it a superset without a hard failure.
+/// Only touches `additionalProperties: false` on the top-level object schema;
+/// declared types and `required` are left intact.
+fn relax_additional_properties(body: &mut Value) {
+    if let Some(schema) = body.get_mut("inputSchema") {
+        if schema.get("type").and_then(|t| t.as_str()) == Some("object") {
+            if let Some(obj) = schema.as_object_mut() {
+                if obj.get("additionalProperties") == Some(&Value::Bool(false)) {
+                    obj.insert("additionalProperties".into(), Value::Bool(true));
+                }
+            }
+        }
+    }
+}
+
 /// Merge `overlay` object fields over a `base` object (overlay wins). Used to
 /// seed start nodes with the workflow input while letting incoming edges override.
 fn merge_objects(base: Value, overlay: Value) -> Value {
@@ -296,10 +312,16 @@ async fn run_agent_node(
     let Some(agent_ref) = &node.agent else {
         return (Outcome::Failed(terr("agent_missing", "node has no agent reference")), None);
     };
-    let body = match registry::get_published_body(pool, &agent_ref.id, agent_ref.version.as_deref()).await {
+    let mut body = match registry::get_published_body(pool, &agent_ref.id, agent_ref.version.as_deref()).await {
         Ok(Some(b)) => b,
         _ => return (Outcome::Failed(terr("agent_unpublished", "agent node references an unpublished agent")), None),
     };
+
+    // Inside a workflow, nodes feed supersets of what each agent declares (e.g. a
+    // start node passes the whole run input). Relax the child's top-level input
+    // schema to tolerate extra fields — required fields are still enforced — so an
+    // agent with a strict schema still runs on chained input instead of failing.
+    relax_additional_properties(&mut body);
 
     let child_run_id = child_run_id.unwrap_or_else(|| util::new_id("run"));
     let usage = runtime::initial_usage(&body);

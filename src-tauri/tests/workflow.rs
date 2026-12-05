@@ -297,6 +297,31 @@ async fn marked_start_agent_receives_input() {
     assert!(detail.output.unwrap().get("summary").is_some());
 }
 
+// Regression: an agent with a STRICT input schema (additionalProperties:false,
+// no `text`) used as a start node fed the run input {text} must still run — the
+// workflow tolerates the extra field rather than failing validation.
+#[tokio::test]
+async fn strict_agent_start_tolerates_extra_input() {
+    let pool = fresh_pool().await;
+    let model = seeded_model(&pool).await;
+    // Mimics an agent made from the old template: empty, strict input schema.
+    let strict_in = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+    let out = json!({ "type": "object", "additionalProperties": true });
+    let (agent, av) = publish_agent(&pool, "Strict start", strict_in, out, &model).await;
+
+    let wf = json!({
+        "name": "Strict start pipeline",
+        "inputSchema": { "type": "object", "additionalProperties": true },
+        "outputSchema": { "type": "object", "additionalProperties": true },
+        "nodes": [ { "id": "agent-1", "type": "agent", "agent": { "id": agent, "version": av }, "start": true, "finish": true } ],
+        "edges": [],
+        "maxConcurrency": 1
+    });
+    // Exactly the input the playground sends.
+    let detail = run_workflow(&pool, wf, json!({ "text": "hello", "files": [], "urls": [] })).await;
+    assert_eq!(detail.status, "succeeded", "error: {:?}", detail.error);
+}
+
 // Concurrent execution model: three independent agents run in one wave.
 #[tokio::test]
 async fn concurrent_fanout_executes_all_branches() {

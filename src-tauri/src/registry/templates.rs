@@ -80,13 +80,13 @@ fn agent(id: &str, name: &str, slug: &str) -> Value {
         "memory": { "working": true, "persistent": false },
         "inputSchema": {
             "type": "object",
-            "properties": {},
-            "additionalProperties": false
+            "properties": { "text": { "type": "string" } },
+            "additionalProperties": true
         },
         "outputSchema": {
             "type": "object",
-            "properties": {},
-            "additionalProperties": false
+            "properties": { "text": { "type": "string" } },
+            "additionalProperties": true
         },
         "outputMode": "structured",
         "execution": {
