@@ -5,6 +5,7 @@ export type ResourceKind =
   | "agent"
   | "skill"
   | "tool"
+  | "mcp"
   | "model"
   | "workflow"
   | "evaluator"
@@ -19,6 +20,12 @@ export interface VersionRef {
 
 // ---- Transport DTOs (registry::*) ----
 
+export interface MissingRef {
+  id: string;
+  path: string;
+  rel: string;
+}
+
 export interface ResourceSummary {
   id: string;
   kind: ResourceKind;
@@ -29,6 +36,13 @@ export interface ResourceSummary {
   updatedAt: string;
   hasDraft: boolean;
   draftRevision: number | null;
+  broken: boolean;
+  missing: MissingRef[];
+}
+
+export interface HealthReport {
+  ok: boolean;
+  missing: MissingRef[];
 }
 
 export interface DraftResource {
@@ -300,6 +314,21 @@ export interface ToolBody {
   scopes: string[];
   timeoutMs: number;
   idempotent: boolean;
+  files?: { artifactId: string; path: string; name?: string; mimeType?: string; size?: number }[];
+}
+
+export type McpTransport = "stdio" | "http" | "sse";
+export interface McpBody {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  transport: McpTransport;
+  command: string;
+  args: string[];
+  url: string;
+  env: string[];
+  enabled: boolean;
 }
 
 export type WorkflowNodeType = "input" | "output" | "agent" | "condition" | "transform";
@@ -312,6 +341,8 @@ export interface WorkflowNode {
   config?: JsonObject;
   errorPolicy?: "fail_fast" | "continue";
   position?: { x: number; y: number };
+  start?: boolean;
+  finish?: boolean;
 }
 
 export interface WorkflowEdge {
