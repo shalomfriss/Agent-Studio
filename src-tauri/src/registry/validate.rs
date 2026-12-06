@@ -80,7 +80,28 @@ pub fn validate(kind: ResourceKind, body: &Value) -> ValidationResult {
         ResourceKind::Evaluator => validate_evaluator(body),
         ResourceKind::Workflow => crate::workflow::validate(body),
         ResourceKind::Knowledge => validate_knowledge(body),
+        ResourceKind::Mcp => validate_mcp(body),
     }
+}
+
+fn validate_mcp(body: &Value) -> ValidationResult {
+    let mut c = Collector::new();
+    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    require_nonempty(&mut c, "/name", name, "Name");
+
+    let transport = body.get("transport").and_then(|v| v.as_str()).unwrap_or("");
+    match transport {
+        "stdio" => {
+            let command = body.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            require_nonempty(&mut c, "/command", command, "Command");
+        }
+        "http" | "sse" => {
+            let url = body.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            require_nonempty(&mut c, "/url", url, "Server URL");
+        }
+        _ => c.error("/transport", "transport must be one of: stdio, http, sse"),
+    }
+    c.finish()
 }
 
 fn validate_knowledge(body: &Value) -> ValidationResult {
@@ -247,7 +268,13 @@ fn validate_model(body: &Value) -> ValidationResult {
     };
     require_nonempty(&mut c, "/name", &model.name, "Name");
     require_nonempty(&mut c, "/provider", &model.provider, "Provider");
-    require_nonempty(&mut c, "/modelId", &model.model_id, "Model identifier");
+
+    // Local CLI providers use their own default model, so an explicit model id is
+    // optional for them; API/fake providers must name a model.
+    let is_cli = matches!(model.provider.as_str(), "claude-cli" | "codex-cli");
+    if !is_cli {
+        require_nonempty(&mut c, "/modelId", &model.model_id, "Model identifier");
+    }
 
     // API providers need a credential reference; the fake adapter and local CLI
     // providers (which use their own login) do not.
