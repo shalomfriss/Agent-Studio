@@ -77,11 +77,17 @@ export function Button({
 export function Badge({
   tone = "neutral",
   children,
+  title,
 }: {
   tone?: "neutral" | "accent" | "success" | "warning" | "danger";
   children: ReactNode;
+  title?: string;
 }) {
-  return <span className={`badge badge--${tone}`}>{children}</span>;
+  return (
+    <span className={`badge badge--${tone}`} title={title}>
+      {children}
+    </span>
+  );
 }
 
 export function StatusBadge({ status, hasDraft }: { status: string; hasDraft?: boolean }) {

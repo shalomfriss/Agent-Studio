@@ -6,6 +6,7 @@ import { ReactNode, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, StatusBadge } from "./ui/controls";
 import type { DraftController } from "../lib/useDraft";
+import type { JsonObject } from "../lib/types";
 import { useToast } from "../lib/toast";
 
 export interface SectionDef {
@@ -73,6 +74,20 @@ export function EditorShell({
       (i) => i.severity === "error" && s.paths.some((p) => i.path === p || i.path.startsWith(p + "/"))
     );
 
+  const broken = ctrl.missing.length > 0;
+
+  // Fix a dangling reference by removing it from the body at its JSON path, then
+  // re-check health. (The alternative fix is re-adding the dependency normally.)
+  async function removeMissing(path: string) {
+    const next = removeAtPath(ctrl.body, path);
+    ctrl.setBody(next);
+    const ok = await ctrl.saveNow();
+    if (ok) {
+      await ctrl.checkHealth();
+      toast.success("Removed missing reference");
+    }
+  }
+
   if (ctrl.loading) return <div className="editor__loading">Loading…</div>;
   if (ctrl.loadError)
     return (
@@ -108,16 +123,38 @@ export function EditorShell({
           <Button
             variant="ghost"
             onClick={onTest}
-            disabled={!onTest}
-            title={onTest ? "Open in Playground" : "Only agents can be tested"}
+            disabled={!onTest || broken}
+            title={broken ? "Disabled — fix missing dependencies first" : onTest ? "Open in Playground" : "Only agents can be tested"}
           >
             Test
           </Button>
-          <Button variant="primary" onClick={handlePublish} disabled={ctrl.publishing}>
+          <Button
+            variant="primary"
+            onClick={handlePublish}
+            disabled={ctrl.publishing || broken}
+            title={broken ? "Disabled — fix missing dependencies first" : undefined}
+          >
             {ctrl.publishing ? "Publishing…" : "Publish"}
           </Button>
         </div>
       </div>
+
+      {broken && (
+        <div className="brokenbanner" role="alert">
+          <strong>Disabled</strong> — this {kindLabel.toLowerCase()} references{" "}
+          {ctrl.missing.length} deleted item(s). Remove or re-add each to re-enable it:
+          <ul className="brokenbanner__list">
+            {ctrl.missing.map((m) => (
+              <li key={m.path}>
+                <span className="mono">{m.rel}</span> <span className="mono">{m.id}</span>{" "}
+                <button className="link link--danger" onClick={() => removeMissing(m.path)}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="editor__body">
         <nav className="sectionrail" aria-label="Editor sections">
@@ -178,4 +215,26 @@ function SaveStatus({ ctrl }: { ctrl: DraftController }) {
       {text}
     </span>
   );
+}
+
+// Remove the value at a JSON-pointer-ish path. Handles object keys and array
+// indices (e.g. "/skills/0" splices element 0 out of the skills array).
+function removeAtPath(body: JsonObject, path: string): JsonObject {
+  const parts = path.split("/").filter(Boolean);
+  if (parts.length === 0) return body;
+  const clone: any = structuredClone(body);
+  let node: any = clone;
+  for (let i = 0; i < parts.length - 1; i++) {
+    const key = parts[i];
+    node = Array.isArray(node) ? node[Number(key)] : node?.[key];
+    if (node == null) return body;
+  }
+  const last = parts[parts.length - 1];
+  if (Array.isArray(node)) {
+    const idx = Number(last);
+    if (!Number.isNaN(idx)) node.splice(idx, 1);
+  } else if (node && typeof node === "object") {
+    delete node[last];
+  }
+  return clone;
 }

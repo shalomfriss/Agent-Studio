@@ -4,14 +4,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, toAppError } from "../lib/api";
-import type { ResourceKind, ResourceStatus, ResourceSummary } from "../lib/types";
-import { Button, StatusBadge } from "../components/ui/controls";
+import type { MissingRef, ResourceKind, ResourceStatus, ResourceSummary } from "../lib/types";
+import { Badge, Button, StatusBadge } from "../components/ui/controls";
 import { useToast } from "../lib/toast";
+
+function missingSummary(missing: MissingRef[]): string {
+  return "Missing: " + missing.map((m) => `${m.rel} ${m.id}`).join(", ");
+}
 
 const KIND_LABEL: Record<ResourceKind, string> = {
   agent: "Agents",
   skill: "Skills",
-  tool: "Tools & MCP",
+  tool: "Tools",
+  mcp: "MCP Servers",
   model: "Models",
   workflow: "Workflows",
   evaluator: "Evaluators",
@@ -22,6 +27,7 @@ const EDIT_ROUTE: Record<ResourceKind, string> = {
   agent: "agents",
   skill: "skills",
   tool: "tools",
+  mcp: "mcp",
   model: "models",
   workflow: "workflows",
   evaluator: "evaluators",
@@ -87,6 +93,25 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
     }
   }
 
+  async function remove(item: ResourceSummary, e: React.MouseEvent) {
+    e.stopPropagation();
+    try {
+      // Warn about interconnections: what references this resource.
+      const deps = await api.resourceDependents(item.id);
+      let msg = `Permanently delete "${item.name}"? This cannot be undone.`;
+      if (deps.length > 0) {
+        const names = deps.map((d) => `• ${d.name} (${d.kind})`).join("\n");
+        msg += `\n\n${deps.length} item(s) reference it and will be DISABLED until you remove or re-add the reference:\n${names}`;
+      }
+      if (!window.confirm(msg)) return;
+      await api.deleteResource(item.id);
+      toast.success(`Deleted ${item.name}`);
+      void refresh();
+    } catch (err) {
+      toast.error(toAppError(err).message);
+    }
+  }
+
   const visible = items.filter((i) => (status === "" ? i.status !== "archived" : true));
 
   return (
@@ -94,7 +119,7 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
       <div className="page__head">
         <h1 className="page__title">{KIND_LABEL[kind]}</h1>
         <Button variant="primary" onClick={create}>
-          + New {kind}
+          + New {kind === "mcp" ? "MCP server" : kind}
         </Button>
       </div>
 
@@ -140,7 +165,7 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
             {visible.map((item) => (
               <tr
                 key={item.id}
-                className="list__row"
+                className={`list__row${item.broken ? " list__row--broken" : ""}`}
                 tabIndex={0}
                 onClick={() => navigate(`/${EDIT_ROUTE[kind]}/${item.id}`)}
                 onKeyDown={(e) => e.key === "Enter" && navigate(`/${EDIT_ROUTE[kind]}/${item.id}`)}
@@ -150,19 +175,41 @@ export function ResourceList({ kind }: { kind: ResourceKind }) {
                   <div className="list__slug mono">{item.slug}</div>
                 </td>
                 <td>
-                  <StatusBadge status={item.status} hasDraft={item.hasDraft} />
+                  {item.broken ? (
+                    <Badge tone="danger" title={missingSummary(item.missing)}>
+                      Disabled
+                    </Badge>
+                  ) : (
+                    <StatusBadge status={item.status} hasDraft={item.hasDraft} />
+                  )}
                 </td>
                 <td className="mono">{item.latestVersion ?? "—"}</td>
                 <td className="list__muted">{formatDate(item.updatedAt)}</td>
                 <td className="list__actions">
+                  {kind === "workflow" && !item.broken && (
+                    <button
+                      className="iconbtn iconbtn--run"
+                      title="Run workflow"
+                      aria-label={`Run ${item.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(`/workflow-run/${item.id}`);
+                      }}
+                    >
+                      ▶
+                    </button>
+                  )}
                   <button className="link" onClick={(e) => clone(item.id, e)}>
                     Clone
                   </button>
                   {item.status !== "archived" && (
-                    <button className="link link--danger" onClick={(e) => archive(item.id, e)}>
+                    <button className="link" onClick={(e) => archive(item.id, e)}>
                       Archive
                     </button>
                   )}
+                  <button className="link link--danger" onClick={(e) => remove(item, e)}>
+                    Delete
+                  </button>
                 </td>
               </tr>
             ))}

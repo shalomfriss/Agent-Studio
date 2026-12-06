@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, toAppError } from "./api";
-import type { AppError, DraftResource, Issue, JsonObject, JsonValue } from "./types";
+import type { AppError, DraftResource, Issue, JsonObject, JsonValue, MissingRef } from "./types";
 
 export type SaveState =
   | { kind: "clean" }
@@ -29,6 +29,8 @@ export interface DraftController {
   /** path -> first error message, for inline field errors. */
   errorByPath: Record<string, string>;
   publishing: boolean;
+  /** Dangling references to deleted resources; non-empty means disabled. */
+  missing: MissingRef[];
 
   setBody: (next: JsonObject) => void;
   setField: (key: string, value: JsonValue) => void;
@@ -36,6 +38,7 @@ export interface DraftController {
   validate: () => Promise<void>;
   publish: () => Promise<boolean>;
   reload: () => Promise<void>;
+  checkHealth: () => Promise<void>;
 }
 
 const DEBOUNCE_MS = 800;
@@ -49,12 +52,23 @@ export function useDraft(id: string | undefined): DraftController {
   const [saveState, setSaveState] = useState<SaveState>({ kind: "clean" });
   const [issues, setIssues] = useState<Issue[]>([]);
   const [publishing, setPublishing] = useState(false);
+  const [missing, setMissing] = useState<MissingRef[]>([]);
 
   // Autosave is enabled once a draft is persisted (revision >= 1).
   const autosaveRef = useRef(false);
   const timerRef = useRef<number | null>(null);
   const bodyRef = useRef<JsonObject>({});
   const revisionRef = useRef(0);
+
+  const checkHealth = useCallback(async () => {
+    if (!id) return;
+    try {
+      const h = await api.resourceHealth(id);
+      setMissing(h.missing);
+    } catch {
+      /* non-fatal */
+    }
+  }, [id]);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -70,6 +84,7 @@ export function useDraft(id: string | undefined): DraftController {
       autosaveRef.current = d.revision >= 1; // existing draft → autosave on
       setSaveState({ kind: "clean" });
       setIssues([]);
+      void checkHealth();
     } catch (e) {
       setLoadError(toAppError(e));
     } finally {
@@ -189,11 +204,13 @@ export function useDraft(id: string | undefined): DraftController {
     issues,
     errorByPath,
     publishing,
+    missing,
     setBody,
     setField,
     saveNow,
     validate,
     publish,
     reload: load,
+    checkHealth,
   };
 }
