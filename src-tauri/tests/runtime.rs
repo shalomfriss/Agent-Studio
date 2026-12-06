@@ -91,12 +91,31 @@ async fn skills_and_knowledge_load_into_context() {
 fn repair_snapshot(max_retries: u64) -> Value {
     json!({
         "name": "Repairable",
+        "model": { "provider": "fake" },
         "instructions": "produce output",
         "inputSchema": { "type": "object", "properties": { "forceRepair": { "type": "boolean" } } },
         "outputSchema": { "type": "object", "required": ["result"], "properties": { "result": { "type": "string" } }, "additionalProperties": false },
         "tools": [], "evaluators": [],
         "execution": { "maxTurns": 8, "maxToolCalls": 12, "maxRetries": max_retries, "timeoutMs": 120000, "maxInputTokens": 16000, "maxOutputTokens": 2000 }
     })
+}
+
+// No model configured (no provider connected, no model on the agent) must fail
+// with a clear error — never a silent fake substitution.
+#[tokio::test]
+async fn no_model_configured_errors_instead_of_faking() {
+    let pool = fresh_pool().await;
+    let snapshot = json!({
+        "name": "No model",
+        "instructions": "do",
+        "inputSchema": { "type": "object", "additionalProperties": true },
+        "outputSchema": { "type": "object", "additionalProperties": true },
+        "tools": [], "evaluators": [],
+        "execution": { "maxTurns": 8, "maxToolCalls": 12, "maxRetries": 2, "timeoutMs": 120000, "maxInputTokens": 16000, "maxOutputTokens": 2000 }
+    });
+    let detail = run_to_completion(&pool, snapshot, json!({}), Arc::new(RunControl::new())).await;
+    assert_eq!(detail.status, "failed");
+    assert_eq!(detail.error.unwrap().pointer("/code").unwrap().as_str().unwrap(), "no_model");
 }
 
 #[tokio::test]
@@ -167,6 +186,7 @@ async fn write_tool_agent(pool: &SqlitePool) -> Value {
 
     json!({
         "name": "Writer",
+        "model": { "provider": "fake" },
         "instructions": "apply the change",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": true },
         "outputSchema": { "type": "object", "properties": {}, "additionalProperties": true },
@@ -243,6 +263,7 @@ async fn approval_deny_blocks_execution() {
 fn evaluated_snapshot(evaluator_id: &str, evaluator_version: &str, blocking: bool) -> Value {
     json!({
         "name": "Evaluated",
+        "model": { "provider": "fake" },
         "instructions": "produce",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": true },
         "outputSchema": { "type": "object", "required": ["result"], "properties": { "result": { "type": "string" } }, "additionalProperties": true },

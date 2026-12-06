@@ -18,6 +18,96 @@ fn set(body: &mut Value, k: &str, v: Value) {
     body.as_object_mut().unwrap().insert(k.to_string(), v);
 }
 
+// Issue #1: MCP is its own resource kind. A stdio server needs a command; an
+// http server needs a url; missing either blocks publish.
+#[tokio::test]
+async fn mcp_server_validation_and_publish() {
+    let pool = fresh_pool().await;
+    let d = registry::create(&pool, ResourceKind::Mcp, "Filesystem").await.unwrap();
+
+    // Default template is stdio with an empty command → publish blocked.
+    let err = registry::publish(&pool, &d.id).await.unwrap_err();
+    assert_eq!(err.code, agent_studio_lib::error::ErrorCode::Unprocessable);
+
+    // Fill in a command → publishes.
+    let mut body = d.body.clone();
+    set(&mut body, "command", json!("npx"));
+    set(&mut body, "args", json!(["-y", "@modelcontextprotocol/server-filesystem"]));
+    registry::save_draft(&pool, &d.id, d.revision, body).await.unwrap();
+    let pr = registry::publish(&pool, &d.id).await.unwrap();
+    assert_eq!(pr.version, "1.0.0");
+
+    // MCP servers list separately from tools.
+    let mcp = registry::list(&pool, Some(ResourceKind::Mcp), None, None).await.unwrap();
+    let tools = registry::list(&pool, Some(ResourceKind::Tool), None, None).await.unwrap();
+    assert_eq!(mcp.len(), 1);
+    assert_eq!(tools.len(), 0);
+}
+
+// Issue #1: a tool can carry attached files, preserved through publish.
+#[tokio::test]
+async fn tool_files_persist_through_publish() {
+    let pool = fresh_pool().await;
+    let d = registry::create(&pool, ResourceKind::Tool, "run_script").await.unwrap();
+    let mut body = d.body.clone();
+    set(&mut body, "files", json!([{ "artifactId": "art_1", "path": "impl.py", "mimeType": "text/x-python" }]));
+    registry::save_draft(&pool, &d.id, d.revision, body).await.unwrap();
+    registry::publish(&pool, &d.id).await.unwrap();
+
+    let reopened = registry::get(&pool, &d.id).await.unwrap();
+    let files = reopened.body.pointer("/files").unwrap().as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].pointer("/path").unwrap().as_str().unwrap(), "impl.py");
+}
+
+// Deleting a referenced resource disables its dependents (broken), and
+// dependents() reports the interconnection before deletion.
+#[tokio::test]
+async fn delete_disables_dependents() {
+    let pool = fresh_pool().await;
+    let (model_id, model_ver) = publish_model(&pool).await;
+
+    // A skill, published, then an agent that references the model + skill.
+    let skill = registry::create(&pool, ResourceKind::Skill, "Extract").await.unwrap();
+    registry::publish(&pool, &skill.id).await.unwrap();
+
+    let agent = registry::create(&pool, ResourceKind::Agent, "Analyst").await.unwrap();
+    let mut body = agent.body.clone();
+    set(&mut body, "objective", json!("do"));
+    set(&mut body, "instructions", json!("do it"));
+    set(&mut body, "model", json!({ "profileId": model_id, "version": model_ver }));
+    set(&mut body, "skills", json!([{ "id": skill.id, "version": "1.0.0", "activation": "always" }]));
+    registry::save_draft(&pool, &agent.id, agent.revision, body).await.unwrap();
+
+    // Agent is healthy before deletion.
+    assert!(registry::health(&pool, &agent.id).await.unwrap().ok);
+
+    // The skill reports the agent as a dependent.
+    let deps = registry::dependents(&pool, &skill.id).await.unwrap();
+    assert!(deps.iter().any(|d| d.id == agent.id), "agent should be a dependent of the skill");
+
+    // Delete the skill → the agent becomes broken, flagging the missing skill.
+    registry::delete(&pool, &skill.id).await.unwrap();
+    let report = registry::health(&pool, &agent.id).await.unwrap();
+    assert!(!report.ok);
+    assert_eq!(report.missing.len(), 1);
+    assert_eq!(report.missing[0].id, skill.id);
+    assert_eq!(report.missing[0].rel, "skill");
+
+    // The list marks the agent broken.
+    let agents = registry::list(&pool, Some(ResourceKind::Agent), None, None).await.unwrap();
+    assert!(agents.iter().find(|a| a.id == agent.id).unwrap().broken);
+
+    // Publishing the broken agent is blocked (dependency resolution fails).
+    assert!(registry::publish(&pool, &agent.id).await.is_err());
+
+    // Fixing it (removing the dangling skill ref) restores health.
+    let mut fixed = registry::get(&pool, &agent.id).await.unwrap().body;
+    set(&mut fixed, "skills", json!([]));
+    registry::save_draft(&pool, &agent.id, 2, fixed).await.unwrap();
+    assert!(registry::health(&pool, &agent.id).await.unwrap().ok);
+}
+
 /// Publish a fake model profile and return (id, version).
 async fn publish_model(pool: &SqlitePool) -> (String, String) {
     let d = registry::create(pool, ResourceKind::Model, "Test Model").await.unwrap();
