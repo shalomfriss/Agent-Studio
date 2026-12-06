@@ -59,6 +59,18 @@ pub fn cli_binary(provider: &str) -> &'static str {
     }
 }
 
+/// A model id to pass to a local CLI, or None to use the CLI's own default.
+/// Filters out empty and offline/placeholder ids (e.g. a profile cloned from the
+/// fake adapter) that the CLI would reject.
+pub fn cli_model_id(model_id: &str) -> Option<&str> {
+    let m = model_id.trim();
+    if m.is_empty() || m.starts_with("fake") {
+        None
+    } else {
+        Some(m)
+    }
+}
+
 /// True when `name` is an executable found on PATH (fast, no subprocess).
 pub fn binary_available(name: &str) -> bool {
     let Ok(path) = std::env::var("PATH") else { return false };
@@ -359,10 +371,11 @@ pub fn build_cli_prompt(conv: &Conversation, output_schema: &Value) -> String {
     p
 }
 
-/// Run a local CLI with the prompt on stdin, in a neutral working directory so
-/// it cannot touch the user's project files. Times out after 120s.
+/// Run a local CLI with the prompt as a trailing argument (the documented
+/// non-interactive form: `claude -p "<prompt>"`, `codex exec "<prompt>"`), in a
+/// neutral working directory so it cannot touch the user's project files.
+/// Times out after 120s.
 async fn run_cli(binary: &str, model_id: &str, prompt: &str) -> AppResult<String> {
-    use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
 
     if !binary_available(binary) {
@@ -372,53 +385,75 @@ async fn run_cli(binary: &str, model_id: &str, prompt: &str) -> AppResult<String
     }
 
     let mut cmd = Command::new(binary);
-    // Non-interactive / print mode per CLI. These flags target the current
-    // Claude Code and Codex CLIs; adjust if your version differs.
+    // Codex writes its final message to a temp file so we read a clean result
+    // instead of scraping its noisy stdout (headers, hook logs, token counts).
+    let mut last_message_file: Option<std::path::PathBuf> = None;
+
+    // Only forward a model id the CLI could actually accept. A leftover fake /
+    // placeholder id (e.g. a profile cloned from the offline adapter) must NOT be
+    // passed — the CLI would reject it; let it use its own default instead.
+    let cli_model = cli_model_id(model_id);
+
     match binary {
         "claude" => {
-            cmd.arg("-p");
-            if !model_id.is_empty() {
-                cmd.args(["--model", model_id]);
+            // `--print` emits only the final assistant text on stdout.
+            cmd.arg("--print");
+            if let Some(m) = cli_model {
+                cmd.args(["--model", m]);
             }
+            cmd.arg(prompt);
         }
         "codex" => {
-            cmd.arg("exec");
-            if !model_id.is_empty() {
-                cmd.args(["--model", model_id]);
+            // `exec` is non-interactive. `--skip-git-repo-check` lets it run from
+            // our neutral working directory (otherwise it refuses outside a
+            // trusted git repo). `-o <file>` captures just the final message.
+            let out_path = std::env::temp_dir().join(format!("{}.txt", crate::util::new_id("codexout")));
+            cmd.arg("exec")
+                .arg("--skip-git-repo-check")
+                .arg("-o")
+                .arg(&out_path);
+            if let Some(m) = cli_model {
+                cmd.args(["--model", m]);
             }
-            cmd.arg("-"); // read prompt from stdin
+            cmd.arg(prompt);
+            last_message_file = Some(out_path);
         }
-        _ => {}
+        _ => return Err(AppError::bad_request(format!("unsupported CLI '{binary}'"))),
     }
     cmd.current_dir(std::env::temp_dir());
-    cmd.stdin(std::process::Stdio::piped());
+    cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| AppError::internal(format!("could not start '{binary}': {e}")))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(prompt.as_bytes())
-            .await
-            .map_err(|e| AppError::internal(format!("writing to '{binary}' stdin: {e}")))?;
-        drop(stdin); // close so the CLI sees EOF
-    }
-
-    let output = tokio::time::timeout(std::time::Duration::from_secs(120), child.wait_with_output())
+    let output = tokio::time::timeout(std::time::Duration::from_secs(180), child.wait_with_output())
         .await
-        .map_err(|_| AppError::internal(format!("'{binary}' timed out after 120s")))?
+        .map_err(|_| AppError::internal(format!("'{binary}' timed out after 180s")))?
         .map_err(|e| AppError::internal(format!("'{binary}' failed: {e}")))?;
 
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
+        if let Some(p) = &last_message_file {
+            let _ = std::fs::remove_file(p);
+        }
         return Err(AppError::internal(format!(
             "'{binary}' exited with {}: {}",
             output.status,
             truncate(err.trim(), 400)
         )));
+    }
+
+    // Prefer the dedicated last-message file (codex); fall back to stdout.
+    if let Some(p) = last_message_file {
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            let _ = std::fs::remove_file(&p);
+            if !text.trim().is_empty() {
+                return Ok(text);
+            }
+        }
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
@@ -562,6 +597,17 @@ mod tests {
             ModelDecision::Final { output, .. } => assert_eq!(output.pointer("/findings/0").unwrap(), "a"),
             _ => panic!("expected final"),
         }
+    }
+
+    #[test]
+    fn cli_model_id_filters_placeholders() {
+        // Real codex/claude model ids pass through.
+        assert_eq!(cli_model_id("gpt-5-codex"), Some("gpt-5-codex"));
+        assert_eq!(cli_model_id("claude-opus-4-8"), Some("claude-opus-4-8"));
+        // Empty and fake/offline placeholders are dropped (use the CLI default).
+        assert_eq!(cli_model_id(""), None);
+        assert_eq!(cli_model_id("fake-structured"), None);
+        assert_eq!(cli_model_id("  "), None);
     }
 
     #[test]

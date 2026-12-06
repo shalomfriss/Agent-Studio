@@ -179,7 +179,7 @@ async fn run_inner(
     let attached_evaluators = evaluators::resolve(pool, snapshot).await;
     let output_schema = snapshot.get("outputSchema").cloned().unwrap_or(json!({}));
     let streaming = snapshot.pointer("/execution/streaming").and_then(|v| v.as_bool()).unwrap_or(false);
-    let resolved_model = resolve_model(pool, snapshot).await;
+    let resolved_model = resolve_model(pool, snapshot).await?;
     let local = LocalTools;
 
     // Assemble the system context: agent instructions + loaded skills + retrieved
@@ -428,55 +428,59 @@ fn chunk_text(text: &str, size: usize) -> Vec<String> {
     chars.chunks(size.max(1)).map(|c| c.iter().collect()).collect()
 }
 
-/// Resolve the model for a run. Precedence:
-///   1. An explicit, published *real* model profile the agent references.
-///   2. The default connected provider (API account) — so once you connect
-///      Claude/GPT, agents run on the real model even if they still point at the
-///      offline fake profile.
-///   3. The offline fake adapter (no provider connected).
-async fn resolve_model(pool: &SqlitePool, snapshot: &Value) -> ResolvedModel {
+/// Resolve the model for a run. Agents are portable across models: whichever
+/// provider is active drives them. Precedence:
+///   1. The active (default) connected provider — set it once under Providers and
+///      every agent runs on it; swap it and they all switch. This is what makes
+///      an agent portable to any model.
+///   2. The agent's explicit published model profile (any provider).
+///   3. Otherwise an error — never a silent fake substitution. (The offline/fake
+///      adapter only runs when it is explicitly chosen in 1 or 2.)
+async fn resolve_model(pool: &SqlitePool, snapshot: &Value) -> Result<ResolvedModel, Terminal> {
     let m = snapshot.get("model");
     let agent_temp = m.and_then(|m| m.get("temperature")).and_then(|v| v.as_f64());
 
-    // 1. Explicit profile reference.
-    let explicit = match m {
-        Some(m) => {
-            let profile_id = m.get("profileId").and_then(|v| v.as_str()).unwrap_or("");
-            let version = m.get("version").and_then(|v| v.as_str());
-            if profile_id.is_empty() {
-                None
-            } else if let Ok(Some(body)) = registry::get_published_body(pool, profile_id, version).await {
-                Some(ResolvedModel {
-                    provider: body.get("provider").and_then(|v| v.as_str()).unwrap_or("fake").to_string(),
-                    model_id: body.get("modelId").and_then(|v| v.as_str()).unwrap_or("fake-structured").to_string(),
-                    credential_ref: body.get("credentialRef").and_then(|v| v.as_str()).map(str::to_string),
-                    temperature: agent_temp.or_else(|| body.get("defaultTemperature").and_then(|v| v.as_f64())),
-                })
-            } else {
-                None
-            }
-        }
-        None => None,
-    };
-    if let Some(e) = &explicit {
-        if e.provider != "fake" {
-            return explicit.unwrap();
-        }
-    }
-
-    // 2. Default connected provider (overrides the offline fake).
+    // 1. Active connected provider wins (portability).
     if let Some(conn) = crate::provider_connections::default_connection(pool).await {
         let credential_ref = if conn.secret_name.is_empty() { None } else { Some(conn.secret_name) };
-        return ResolvedModel {
+        return Ok(ResolvedModel {
             provider: conn.provider,
             model_id: conn.model_id,
             credential_ref,
             temperature: agent_temp,
-        };
+        });
     }
 
-    // 3. Offline fake (explicit fake profile, or nothing resolved).
-    explicit.unwrap_or_default()
+    if let Some(m) = m {
+        // 2a. Inline provider on the body (ephemeral snapshots / tests).
+        if let Some(provider) = m.get("provider").and_then(|v| v.as_str()) {
+            return Ok(ResolvedModel {
+                provider: provider.to_string(),
+                model_id: m.get("modelId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                credential_ref: m.get("credentialRef").and_then(|v| v.as_str()).map(str::to_string),
+                temperature: agent_temp,
+            });
+        }
+        // 2b. The agent's explicit published model profile.
+        let profile_id = m.get("profileId").and_then(|v| v.as_str()).unwrap_or("");
+        let version = m.get("version").and_then(|v| v.as_str());
+        if !profile_id.is_empty() {
+            if let Ok(Some(body)) = registry::get_published_body(pool, profile_id, version).await {
+                return Ok(ResolvedModel {
+                    provider: body.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    model_id: body.get("modelId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    credential_ref: body.get("credentialRef").and_then(|v| v.as_str()).map(str::to_string),
+                    temperature: agent_temp.or_else(|| body.get("defaultTemperature").and_then(|v| v.as_f64())),
+                });
+            }
+        }
+    }
+
+    // 3. No model configured — surface it, don't fake it.
+    Err(fail(
+        "no_model",
+        "No model provider is configured. Connect one under Providers (and set it as default), or attach a published model profile to this agent.",
+    ))
 }
 
 /// Cap on how much skill + knowledge text we fold into one run's context.
