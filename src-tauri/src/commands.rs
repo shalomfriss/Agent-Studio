@@ -80,6 +80,7 @@ pub async fn validate_resource(
 
 #[tauri::command]
 pub async fn publish_resource(state: State<'_, AppState>, id: String) -> AppResult<PublishResult> {
+    ensure_healthy(&state, &id, "resource").await?;
     registry::publish(&state.pool, &id).await
 }
 
@@ -91,6 +92,32 @@ pub async fn clone_resource(state: State<'_, AppState>, id: String) -> AppResult
 #[tauri::command]
 pub async fn archive_resource(state: State<'_, AppState>, id: String) -> AppResult<()> {
     registry::archive(&state.pool, &id).await
+}
+
+/// Resources whose current body references `id` — shown as a warning before a
+/// delete so the user knows what will become disabled.
+#[tauri::command]
+pub async fn resource_dependents(
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<Vec<ResourceSummary>> {
+    registry::dependents(&state.pool, &id).await
+}
+
+/// Hard-delete a resource. Dependents are not deleted; they become disabled
+/// (broken) until the user removes or re-adds the missing reference.
+#[tauri::command]
+pub async fn delete_resource(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    registry::delete(&state.pool, &id).await
+}
+
+/// Health of a resource (its dangling references), used to disable broken items.
+#[tauri::command]
+pub async fn resource_health(
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<registry::HealthReport> {
+    registry::health(&state.pool, &id).await
 }
 
 #[tauri::command]
@@ -133,9 +160,30 @@ pub async fn start_run(
     if draft.kind != "agent" {
         return Err(AppError::bad_request("only agents can be run"));
     }
+    ensure_healthy(&state, &agent_id, "agent").await?;
     let ephemeral = draft.has_draft;
     let agent_version = draft.latest_version.clone();
     spawn_run(app, state, Some(agent_id), agent_version, ephemeral, draft.body, input).await
+}
+
+/// Block running/publishing a resource that references a deleted resource.
+async fn ensure_healthy(state: &State<'_, AppState>, id: &str, label: &str) -> AppResult<()> {
+    let report = registry::health(&state.pool, id).await?;
+    if !report.ok {
+        let list = report
+            .missing
+            .iter()
+            .map(|m| format!("{} '{}'", m.rel, m.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(AppError::unprocessable(vec![crate::error::FieldError {
+            path: report.missing.first().map(|m| m.path.clone()).unwrap_or_else(|| "/".into()),
+            message: format!(
+                "this {label} is disabled: it references deleted {list}. Remove the missing reference or re-add it, then try again."
+            ),
+        }]));
+    }
+    Ok(())
 }
 
 /// Replay a prior run as a NEW run, pinning the original agent snapshot.
@@ -292,6 +340,7 @@ pub async fn start_workflow(
     if draft.kind != "workflow" {
         return Err(AppError::bad_request("not a workflow"));
     }
+    ensure_healthy(&state, &workflow_id, "workflow").await?;
 
     let run_id = util::new_id("wf");
     let now = util::now_rfc3339();
@@ -460,6 +509,11 @@ pub async fn disconnect_provider(state: State<'_, AppState>, provider: String) -
 #[tauri::command]
 pub async fn set_default_provider(state: State<'_, AppState>, provider: String) -> AppResult<()> {
     crate::provider_connections::set_default(&state.pool, &provider).await
+}
+
+#[tauri::command]
+pub async fn clear_default_provider(state: State<'_, AppState>) -> AppResult<()> {
+    crate::provider_connections::clear_default(&state.pool).await
 }
 
 #[tauri::command]
