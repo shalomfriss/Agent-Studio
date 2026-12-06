@@ -204,6 +204,25 @@
   text-align: right;
   white-space: nowrap;
 }
+.iconbtn {
+  background: var(--color-raised);
+  border: var(--border);
+  color: var(--color-text);
+  border-radius: var(--radius-sm);
+  width: 26px;
+  height: 24px;
+  cursor: pointer;
+  margin-right: var(--sp-2);
+  vertical-align: middle;
+  font-size: 10px;
+}
+.iconbtn--run {
+  color: var(--color-success);
+  border-color: var(--color-success-weak);
+}
+.iconbtn--run:hover {
+  background: var(--color-success-weak);
+}
 .list__empty {
   padding: var(--sp-6);
   text-align: center;
@@ -419,8 +438,10 @@
   background: var(--color-raised);
   color: var(--color-text);
   border-radius: var(--radius-sm);
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-label);
+  padding: 5px 10px;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  line-height: 1.4;
   cursor: pointer;
 }
 .btn:hover {
@@ -780,9 +801,15 @@
   padding: var(--sp-4);
   overflow-y: auto;
 }
-.playground__input .btn {
+.playground__input .btn--primary {
   margin-top: var(--sp-3);
   width: 100%;
+}
+.playground__inputhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--sp-1);
 }
 .playground__run {
   flex: 1;
@@ -1049,6 +1076,67 @@
   margin-top: var(--sp-1);
 }
 
+/* ---- Workflow node sub-trace (child agent run, incl. LLM output) ---- */
+.subtrace {
+  list-style: none;
+  margin: var(--sp-2) 0 0;
+  padding: 0 0 0 var(--sp-3);
+  border-left: 1px dashed var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.subtrace__item {
+  display: flex;
+  gap: var(--sp-2);
+  font-size: var(--fs-meta);
+  align-items: baseline;
+}
+.subtrace__kind {
+  color: var(--color-accent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+  min-width: 56px;
+}
+.subtrace__text {
+  color: var(--color-text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---- Broken / disabled resource ---- */
+.list__row--broken .list__name {
+  color: var(--color-text-muted);
+}
+.brokenbanner {
+  background: var(--color-danger-weak);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  margin: 0 var(--sp-5) var(--sp-3);
+  padding: var(--sp-3);
+  font-size: var(--fs-meta);
+  color: var(--color-text);
+}
+.brokenbanner__list {
+  margin: var(--sp-2) 0 0;
+  padding-left: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* ---- Run failure banner ---- */
+.runfail {
+  background: var(--color-danger-weak);
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  padding: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-3);
+  font-size: var(--fs-meta);
+  color: var(--color-text);
+}
+
 /* ---- Providers ---- */
 .providers__section {
   font-size: var(--fs-label);
@@ -1305,6 +1393,50 @@
 }
 .wfnode--click {
   cursor: pointer;
+}
+
+/* Start/finish badges + inspector role toggles + delete */
+.wfrf-node__roles {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+.wfrf-role {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1px 4px;
+  border-radius: var(--radius-sm);
+}
+.wfrf-role--start {
+  background: var(--color-success-weak);
+  color: var(--color-success);
+}
+.wfrf-role--finish {
+  background: var(--color-accent-weak);
+  color: var(--color-accent);
+}
+.wfrf-node.is-start {
+  border-left: 3px solid var(--color-success);
+}
+.wfrf-node.is-finish {
+  border-right: 3px solid var(--color-accent);
+}
+.wfrole-toggles {
+  display: flex;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.wfrole-toggles .btn {
+  flex: 1;
+}
+.wfcanvas__delete {
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-3);
+  border-top: var(--border);
+}
+.wfcanvas__delete .btn {
+  width: 100%;
 }
 .wfedge path {
   stroke: var(--color-border);
