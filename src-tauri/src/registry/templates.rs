@@ -13,6 +13,7 @@ pub fn blank_body(kind: ResourceKind, id: &str, name: &str, slug: &str) -> Value
         ResourceKind::Agent => agent(id, name, slug),
         ResourceKind::Skill => skill(id, name, slug),
         ResourceKind::Tool => tool(id, name, slug),
+        ResourceKind::Mcp => mcp(id, name, slug),
         ResourceKind::Model => model(id, name, slug),
         ResourceKind::Evaluator => evaluator(id, name, slug),
         ResourceKind::Workflow => workflow(id, name, slug),
@@ -79,13 +80,13 @@ fn agent(id: &str, name: &str, slug: &str) -> Value {
         "memory": { "working": true, "persistent": false },
         "inputSchema": {
             "type": "object",
-            "properties": {},
-            "additionalProperties": false
+            "properties": { "text": { "type": "string" } },
+            "additionalProperties": true
         },
         "outputSchema": {
             "type": "object",
-            "properties": {},
-            "additionalProperties": false
+            "properties": { "text": { "type": "string" } },
+            "additionalProperties": true
         },
         "outputMode": "structured",
         "execution": {
@@ -141,7 +142,23 @@ fn tool(id: &str, name: &str, slug: &str) -> Value {
         "operation": "read",
         "scopes": [],
         "timeoutMs": 30000,
-        "idempotent": true
+        "idempotent": true,
+        "files": []
+    })
+}
+
+fn mcp(id: &str, name: &str, slug: &str) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "slug": slug,
+        "description": "",
+        "transport": "stdio",
+        "command": "",
+        "args": [],
+        "url": "",
+        "env": [],
+        "enabled": true
     })
 }
 
