@@ -97,11 +97,16 @@ pub async fn execute_workflow(
         for node in ready {
             let incoming: Vec<&Edge> = wf.incoming(&node.id).collect();
             let active: Vec<&Edge> = incoming.iter().copied().filter(|e| edge_active(e, &state, &branch)).collect();
-            if node.node_type != "input" && !incoming.is_empty() && active.is_empty() {
+            if !node.is_start() && !incoming.is_empty() && active.is_empty() {
                 state.insert(node.id.clone(), Outcome::Skipped);
                 sink.emit("node.skipped", json!({ "nodeId": node.id, "type": node.node_type })).await.ok();
             } else {
-                runnable.push((node, assemble_input(&active, &state)));
+                // Start nodes receive the workflow input; active edges merge on top.
+                let mut assembled = assemble_input(&active, &state);
+                if node.is_start() {
+                    assembled = merge_objects(params.input.clone(), assembled);
+                }
+                runnable.push((node, assembled));
             }
         }
         if runnable.is_empty() {
@@ -122,10 +127,16 @@ pub async fn execute_workflow(
         let mut futs = Vec::with_capacity(runnable.len());
         for (node, assembled) in runnable {
             let emitter = emitter.clone();
+            // Pre-create the child run id for agent nodes so node.started carries
+            // it — lets the UI stream the child's model/tool/eval events live.
+            let child_id = if node.node_type == "agent" { Some(util::new_id("run")) } else { None };
             futs.push(async move {
-                sink_ref.emit("node.started", json!({ "nodeId": node.id, "type": node.node_type, "label": node.label })).await.ok();
+                sink_ref
+                    .emit("node.started", json!({ "nodeId": node.id, "type": node.node_type, "label": node.label, "childRunId": child_id }))
+                    .await
+                    .ok();
                 let (outcome, child) =
-                    run_node(pool_ref, node, params_ref, &assembled, control_ref, emitter, approvals_ref, secrets_ref, run_id_ref).await;
+                    run_node(pool_ref, node, params_ref, &assembled, control_ref, emitter, approvals_ref, secrets_ref, run_id_ref, child_id.clone()).await;
                 (node.id.clone(), node.node_type.clone(), outcome, child)
             });
         }
@@ -139,7 +150,7 @@ pub async fn execute_workflow(
                     if node_type == "condition" {
                         branch.insert(id.clone(), out.get("result").and_then(|v| v.as_bool()).unwrap_or(false));
                     }
-                    if node_type == "output" {
+                    if wf.node(&id).map(|n| n.is_finish()).unwrap_or(false) {
                         workflow_output = Some(out.clone());
                     }
                     sink.emit(
@@ -190,6 +201,37 @@ fn edge_active(edge: &Edge, state: &HashMap<String, Outcome>, branch: &HashMap<S
     }
 }
 
+/// Relax an agent snapshot's top-level input schema to allow additional
+/// properties, so a workflow can feed it a superset without a hard failure.
+/// Only touches `additionalProperties: false` on the top-level object schema;
+/// declared types and `required` are left intact.
+fn relax_additional_properties(body: &mut Value) {
+    if let Some(schema) = body.get_mut("inputSchema") {
+        if schema.get("type").and_then(|t| t.as_str()) == Some("object") {
+            if let Some(obj) = schema.as_object_mut() {
+                if obj.get("additionalProperties") == Some(&Value::Bool(false)) {
+                    obj.insert("additionalProperties".into(), Value::Bool(true));
+                }
+            }
+        }
+    }
+}
+
+/// Merge `overlay` object fields over a `base` object (overlay wins). Used to
+/// seed start nodes with the workflow input while letting incoming edges override.
+fn merge_objects(base: Value, overlay: Value) -> Value {
+    match (base, overlay) {
+        (Value::Object(mut b), Value::Object(o)) => {
+            for (k, v) in o {
+                b.insert(k, v);
+            }
+            Value::Object(b)
+        }
+        (base, Value::Object(o)) if o.is_empty() => base,
+        (_, overlay) => overlay,
+    }
+}
+
 /// Assemble a node's input object from its active incoming edges.
 fn assemble_input(active: &[&Edge], state: &HashMap<String, Outcome>) -> Value {
     let mut obj = Map::new();
@@ -226,6 +268,7 @@ async fn run_node(
     approvals: &Arc<ApprovalRegistry>,
     secret_values: &[String],
     wf_run_id: &str,
+    child_run_id: Option<String>,
 ) -> (Outcome, Option<String>) {
     match node.node_type.as_str() {
         "input" => {
@@ -249,7 +292,7 @@ async fn run_node(
             let result = eval_predicate(&lhs, &pred.op, &pred.value);
             (Outcome::Completed(json!({ "result": result })), None)
         }
-        "agent" => run_agent_node(pool, node, assembled, control, emitter, approvals, secret_values, wf_run_id).await,
+        "agent" => run_agent_node(pool, node, assembled, control, emitter, approvals, secret_values, wf_run_id, child_run_id).await,
         other => (Outcome::Failed(terr("unknown_node", &format!("unknown node type '{other}'"))), None),
     }
 }
@@ -264,16 +307,23 @@ async fn run_agent_node(
     approvals: &Arc<ApprovalRegistry>,
     secret_values: &[String],
     wf_run_id: &str,
+    child_run_id: Option<String>,
 ) -> (Outcome, Option<String>) {
     let Some(agent_ref) = &node.agent else {
         return (Outcome::Failed(terr("agent_missing", "node has no agent reference")), None);
     };
-    let body = match registry::get_published_body(pool, &agent_ref.id, agent_ref.version.as_deref()).await {
+    let mut body = match registry::get_published_body(pool, &agent_ref.id, agent_ref.version.as_deref()).await {
         Ok(Some(b)) => b,
         _ => return (Outcome::Failed(terr("agent_unpublished", "agent node references an unpublished agent")), None),
     };
 
-    let child_run_id = util::new_id("run");
+    // Inside a workflow, nodes feed supersets of what each agent declares (e.g. a
+    // start node passes the whole run input). Relax the child's top-level input
+    // schema to tolerate extra fields — required fields are still enforced — so an
+    // agent with a strict schema still runs on chained input instead of failing.
+    relax_additional_properties(&mut body);
+
+    let child_run_id = child_run_id.unwrap_or_else(|| util::new_id("run"));
     let usage = runtime::initial_usage(&body);
     let now = util::now_rfc3339();
     if store::create_run(pool, &child_run_id, Some(&agent_ref.id), agent_ref.version.as_deref(), false, &body, assembled, &usage, &now).await.is_err() {
@@ -313,13 +363,27 @@ async fn run_agent_node(
         Ok(detail) if detail.status == "succeeded" => {
             (Outcome::Completed(detail.output.unwrap_or(Value::Null)), Some(child_run_id))
         }
-        Ok(detail) => (
-            Outcome::Failed(TerminalError {
-                code: "agent_node_failed".into(),
-                message: format!("agent node '{}' did not succeed ({})", node.id, detail.status),
-            }),
-            Some(child_run_id),
-        ),
+        Ok(detail) => {
+            // Surface the child run's real error (provider failure, invalid
+            // input, evaluation failure, …) rather than a generic message.
+            let (code, reason) = detail
+                .error
+                .as_ref()
+                .map(|e| {
+                    (
+                        e.get("code").and_then(|c| c.as_str()).unwrap_or("agent_node_failed").to_string(),
+                        e.get("message").and_then(|m| m.as_str()).unwrap_or(&detail.status).to_string(),
+                    )
+                })
+                .unwrap_or_else(|| ("agent_node_failed".into(), detail.status.clone()));
+            (
+                Outcome::Failed(TerminalError {
+                    code,
+                    message: format!("agent node '{}' ({}): {}", node.id, node.label.as_deref().unwrap_or(&node.id), reason),
+                }),
+                Some(child_run_id),
+            )
+        }
         Err(e) => (Outcome::Failed(terr("internal", &e.message)), Some(child_run_id)),
     }
 }

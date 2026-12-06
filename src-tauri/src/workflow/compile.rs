@@ -24,6 +24,23 @@ pub struct Node {
     pub config: Value,
     #[serde(default)]
     pub error_policy: Option<String>, // "fail_fast" | "continue"
+    /// Entry node: runs first and receives the workflow input.
+    #[serde(default)]
+    pub start: bool,
+    /// Terminal node: its output becomes the workflow output.
+    #[serde(default)]
+    pub finish: bool,
+}
+
+impl Node {
+    /// Entry node — explicitly marked, or an input node by convention.
+    pub fn is_start(&self) -> bool {
+        self.start || self.node_type == "input"
+    }
+    /// Terminal node — explicitly marked, or an output node by convention.
+    pub fn is_finish(&self) -> bool {
+        self.finish || self.node_type == "output"
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -139,14 +156,16 @@ pub fn compile(body: &Value) -> (Option<CompiledWorkflow>, ValidationResult) {
         }
     }
 
-    // Entry / terminal.
-    let inputs: Vec<&Node> = nodes.iter().filter(|n| n.node_type == "input").collect();
-    let outputs: Vec<&Node> = nodes.iter().filter(|n| n.node_type == "output").collect();
-    if inputs.len() != 1 {
-        err(&mut issues, "/nodes", "exactly one input node is required");
+    // Entry / terminal — a workflow needs a start (where it begins + receives
+    // input) and a finish (whose output is the result). Input/output node types
+    // count implicitly, so existing graphs stay valid.
+    let starts = nodes.iter().filter(|n| n.is_start()).count();
+    let finishes = nodes.iter().filter(|n| n.is_finish()).count();
+    if starts == 0 {
+        err(&mut issues, "/nodes", "mark a node as the start (or add an input node)");
     }
-    if outputs.is_empty() {
-        err(&mut issues, "/nodes", "at least one output node is required");
+    if finishes == 0 {
+        err(&mut issues, "/nodes", "mark a node as the finish (or add an output node)");
     }
 
     // Branch edges only from condition nodes; conditions need true + false.
