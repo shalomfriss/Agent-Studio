@@ -1,18 +1,23 @@
-// Tool & MCP editor (spec §6). Tool definition: schemas, adapter kind, operation
-// class (read/write/destructive), timeout and retry safety.
+// Tool editor. Tool definition: schemas, adapter kind, operation class
+// (read/write/destructive), timeout, retry safety, and attached tool files
+// (implementation/definition files bundled with the tool).
 
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { EditorShell, SectionDef } from "../components/EditorShell";
 import { Field, TextInput, Select } from "../components/ui/controls";
 import { JsonEditor } from "../components/ui/JsonEditor";
+import { FileDropzone } from "../components/ui/FileDropzone";
 import { useDraft } from "../lib/useDraft";
+import { api, toAppError } from "../lib/api";
+import { useToast } from "../lib/toast";
 import type { ToolBody } from "../lib/types";
 import { StringList } from "./editorUtils";
 
 const SECTIONS: SectionDef[] = [
   { id: "general", label: "General", paths: ["/name", "/slug", "/description", "/operation", "/adapter", "/adapterRef"] },
   { id: "schemas", label: "Schemas", paths: ["/inputSchema", "/outputSchema"] },
+  { id: "files", label: "Files", paths: ["/files"] },
   { id: "policy", label: "Policy", paths: ["/scopes", "/timeoutMs", "/idempotent"] },
 ];
 
@@ -82,6 +87,8 @@ export function ToolEditor() {
         </div>
       )}
 
+      {active === "files" && <ToolFiles body={body} set={set} />}
+
       {active === "policy" && (
         <div className="form">
           <h2 className="form__title">Policy</h2>
@@ -98,6 +105,63 @@ export function ToolEditor() {
         </div>
       )}
     </EditorShell>
+  );
+}
+
+function ToolFiles({ body, set }: { body: ToolBody; set: (patch: Partial<ToolBody>) => void }) {
+  const toast = useToast();
+  const [uploading, setUploading] = useState(false);
+  const fileList = body.files ?? [];
+
+  async function onFiles(dropped: File[]) {
+    setUploading(true);
+    try {
+      const added = [];
+      for (const f of dropped) {
+        const buf = new Uint8Array(await f.arrayBuffer());
+        const meta = await api.createArtifact(f.name, f.type || "application/octet-stream", buf);
+        added.push({ artifactId: meta.id, path: meta.name, name: meta.name, mimeType: meta.mimeType, size: meta.size });
+      }
+      set({ files: [...fileList, ...added] });
+      toast.success(`Attached ${added.length} file(s)`);
+    } catch (e) {
+      toast.error(toAppError(e).message);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function remove(i: number) {
+    const f = fileList[i];
+    try {
+      if (f.artifactId) await api.deleteArtifact(f.artifactId);
+    } catch {
+      /* best effort */
+    }
+    set({ files: fileList.filter((_, j) => j !== i) });
+  }
+
+  return (
+    <div className="form">
+      <h2 className="form__title">Files</h2>
+      <p className="form__hint">
+        Implementation or definition files bundled with this tool (e.g. a function script or an OpenAPI/JSON tool spec).
+        Stored as artifacts and versioned with the tool.
+      </p>
+      <FileDropzone onFiles={onFiles} disabled={uploading} hint="Up to 8 MB per file" />
+      <div className="reflist" style={{ marginTop: "var(--sp-3)" }}>
+        {fileList.map((f, i) => (
+          <div key={f.artifactId || i} className="refrow">
+            <span className="refrow__name mono">{f.path}</span>
+            <span className="refrow__ver">{f.mimeType ?? "file"}</span>
+            <button className="link link--danger" onClick={() => remove(i)}>
+              Remove
+            </button>
+          </div>
+        ))}
+        {fileList.length === 0 && <div className="reflist__empty">No files attached.</div>}
+      </div>
+    </div>
   );
 }
 
