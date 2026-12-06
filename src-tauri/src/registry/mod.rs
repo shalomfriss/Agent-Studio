@@ -6,6 +6,7 @@
 //! validates, pins every dependency, canonicalizes + hashes, and writes an
 //! immutable snapshot transactionally.
 
+pub mod refs;
 pub mod templates;
 pub mod validate;
 
@@ -17,6 +18,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 
+pub use refs::{HealthReport, MissingRef};
 pub use validate::{Issue, Severity, ValidationResult};
 
 // ---------------------------------------------------------------------------
@@ -35,6 +37,10 @@ pub struct ResourceSummary {
     pub updated_at: String,
     pub has_draft: bool,
     pub draft_revision: Option<i64>,
+    /// True when this resource references a resource that no longer exists —
+    /// it is disabled until the user removes or re-adds the missing dependency.
+    pub broken: bool,
+    pub missing: Vec<MissingRef>,
 }
 
 #[derive(Debug, Serialize)]
@@ -94,6 +100,9 @@ pub async fn list(
     }
     let rows = q.fetch_all(pool).await?;
 
+    // Set of all existing resource ids, to detect dangling references cheaply.
+    let existing = existing_ids(pool).await?;
+
     let query_lc = query.as_ref().map(|s| s.to_lowercase());
     let mut out = Vec::new();
     for row in rows {
@@ -111,20 +120,138 @@ pub async fn list(
                 continue;
             }
         }
+        let id: String = row.get("id");
+        let kind_str: String = row.get("kind");
         let draft_revision: Option<i64> = row.get("draft_revision");
+        let latest_version: Option<String> = row.get("latest_version");
+
+        let missing = missing_refs(pool, &id, &kind_str, draft_revision.is_some(), latest_version.as_deref(), &existing).await;
+
         out.push(ResourceSummary {
-            id: row.get("id"),
-            kind: row.get("kind"),
+            id,
+            kind: kind_str,
             slug,
             name,
             status: row_status,
-            latest_version: row.get("latest_version"),
+            latest_version,
             updated_at: row.get("updated_at"),
             has_draft: draft_revision.is_some(),
             draft_revision,
+            broken: !missing.is_empty(),
+            missing,
         });
     }
     Ok(out)
+}
+
+/// Set of all resource ids in the workspace.
+async fn existing_ids(pool: &SqlitePool) -> AppResult<std::collections::HashSet<String>> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM resources WHERE workspace_id = ?1")
+        .bind(DEFAULT_WORKSPACE_ID)
+        .fetch_all(pool)
+        .await?;
+    Ok(ids.into_iter().collect())
+}
+
+/// Effective body for a resource: its draft if present, else its latest
+/// published version. None if neither exists.
+async fn effective_body(
+    pool: &SqlitePool,
+    id: &str,
+    has_draft: bool,
+    latest_version: Option<&str>,
+) -> Option<Value> {
+    if has_draft {
+        let body: Option<String> = sqlx::query_scalar("SELECT body FROM drafts WHERE resource_id = ?1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+        if let Some(b) = body {
+            return serde_json::from_str(&b).ok();
+        }
+    }
+    if let Some(v) = latest_version {
+        return load_version_body(pool, id, v).await.ok();
+    }
+    None
+}
+
+/// Compute a resource's missing (dangling) references.
+async fn missing_refs(
+    pool: &SqlitePool,
+    id: &str,
+    kind_str: &str,
+    has_draft: bool,
+    latest_version: Option<&str>,
+    existing: &std::collections::HashSet<String>,
+) -> Vec<MissingRef> {
+    let Some(kind) = ResourceKind::from_str(kind_str) else { return Vec::new() };
+    let Some(body) = effective_body(pool, id, has_draft, latest_version).await else { return Vec::new() };
+    refs::collect_refs(kind, &body)
+        .into_iter()
+        .filter(|r| !existing.contains(&r.id))
+        .map(|r| MissingRef { id: r.id, path: r.path, rel: r.rel })
+        .collect()
+}
+
+/// Health report for a single resource (its own dangling references).
+pub async fn health(pool: &SqlitePool, id: &str) -> AppResult<HealthReport> {
+    let row = sqlx::query(
+        "SELECT r.kind, r.latest_version, (d.resource_id IS NOT NULL) AS has_draft \
+         FROM resources r LEFT JOIN drafts d ON d.resource_id = r.id \
+         WHERE r.id = ?1 AND r.workspace_id = ?2",
+    )
+    .bind(id)
+    .bind(DEFAULT_WORKSPACE_ID)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::not_found(format!("resource {id} not found")))?;
+
+    let kind_str: String = row.get("kind");
+    let latest_version: Option<String> = row.get("latest_version");
+    let has_draft: bool = row.get::<i64, _>("has_draft") != 0;
+    let existing = existing_ids(pool).await?;
+    let missing = missing_refs(pool, id, &kind_str, has_draft, latest_version.as_deref(), &existing).await;
+    Ok(HealthReport { ok: missing.is_empty(), missing })
+}
+
+/// Resources whose current body references `id` (its dependents). Used to warn
+/// the user before deleting an interconnected resource.
+pub async fn dependents(pool: &SqlitePool, id: &str) -> AppResult<Vec<ResourceSummary>> {
+    let all = list(pool, None, None, None).await?;
+    let mut out = Vec::new();
+    for r in all {
+        if r.id == id {
+            continue;
+        }
+        let kind = match ResourceKind::from_str(&r.kind) {
+            Some(k) => k,
+            None => continue,
+        };
+        if let Some(body) = effective_body(pool, &r.id, r.has_draft, r.latest_version.as_deref()).await {
+            if refs::collect_refs(kind, &body).iter().any(|rf| rf.id == id) {
+                out.push(r);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Hard-delete a resource and everything it owns (drafts, versions, dependency
+/// pins cascade). Prior runs keep their pinned snapshots and remain readable.
+pub async fn delete(pool: &SqlitePool, id: &str) -> AppResult<()> {
+    let affected = sqlx::query("DELETE FROM resources WHERE id = ?1 AND workspace_id = ?2")
+        .bind(id)
+        .bind(DEFAULT_WORKSPACE_ID)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    if affected == 0 {
+        return Err(AppError::not_found(format!("resource {id} not found")));
+    }
+    Ok(())
 }
 
 /// Fetch an editable draft. If no draft exists but a published version does,
