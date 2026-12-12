@@ -163,6 +163,7 @@ fn gateway_enforces_policy() {
         id: "read_x".into(), name: "read_x".into(), description: "".into(),
         input_schema: json!({ "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }),
         operation: "read".into(), adapter_ref: "local.read_document".into(), approval: "never".into(), scopes: vec![],
+        mcp_server: None,
     };
     let write = GrantedTool { operation: "write".into(), approval: "on_write".into(), ..read.clone() };
     let tools = vec![read.clone(), write.clone()];

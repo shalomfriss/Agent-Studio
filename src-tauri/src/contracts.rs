@@ -146,6 +146,18 @@ pub struct AgentToolRef {
     pub timeout_ms: Option<u64>,
 }
 
+/// An attached local MCP server. Its tools are discovered at run time and made
+/// available to the agent. `approval` governs those tools (default `never`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMcpRef {
+    pub id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub approval: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentContext {
@@ -269,6 +281,8 @@ pub struct AgentDefinition {
     pub skills: Vec<AgentSkillRef>,
     #[serde(default)]
     pub tools: Vec<AgentToolRef>,
+    #[serde(default)]
+    pub mcp_servers: Vec<AgentMcpRef>,
     pub context: AgentContext,
     pub memory: AgentMemory,
     pub input_schema: Value,

@@ -15,6 +15,7 @@ pub enum GateDenial {
     NotGranted,
     InvalidArgs(String),
     AdapterUnavailable(String),
+    McpFailed(String),
 }
 
 impl GateDenial {
@@ -23,6 +24,7 @@ impl GateDenial {
             GateDenial::NotGranted => "tool is not granted to this agent".into(),
             GateDenial::InvalidArgs(m) => format!("arguments failed schema validation: {m}"),
             GateDenial::AdapterUnavailable(k) => format!("adapter '{k}' is not available in this build"),
+            GateDenial::McpFailed(m) => format!("MCP tool call failed: {m}"),
         }
     }
     pub fn code(&self) -> &'static str {
@@ -30,6 +32,7 @@ impl GateDenial {
             GateDenial::NotGranted => "tool_not_granted",
             GateDenial::InvalidArgs(_) => "invalid_tool_args",
             GateDenial::AdapterUnavailable(_) => "adapter_unavailable",
+            GateDenial::McpFailed(_) => "mcp_failed",
         }
     }
 }
@@ -85,8 +88,13 @@ pub struct LocalTools;
 
 impl LocalTools {
     pub async fn invoke(&self, tool: &GrantedTool, args: &Value) -> Result<Value, GateDenial> {
-        // Only the local adapter is wired up; HTTP/MCP refs are explicitly
-        // unavailable so we never present them as working.
+        // MCP-backed tools call the attached server by the tool's name.
+        if let Some(server) = &tool.mcp_server {
+            return crate::runtime::mcp::call_tool(server, &tool.name, args)
+                .await
+                .map_err(|e| GateDenial::McpFailed(e.message));
+        }
+        // Otherwise the local adapter; HTTP refs stay unavailable.
         if tool.adapter_ref.is_empty() || tool.adapter_ref.starts_with("local.") {
             Ok(self.invoke_local(&tool.adapter_ref, args))
         } else {

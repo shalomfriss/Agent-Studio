@@ -176,7 +176,9 @@ async fn run_inner(
         return Err(fail("input_invalid", format!("input failed schema validation: {msg}")));
     }
 
-    let granted = resolve_tools(pool, snapshot).await;
+    let mut granted = resolve_tools(pool, snapshot).await;
+    // Tools from the agent's attached local MCP servers (discovered live).
+    granted.extend(resolve_mcp_tools(pool, snapshot).await);
     let attached_evaluators = evaluators::resolve(pool, snapshot).await;
     let output_schema = snapshot.get("outputSchema").cloned().unwrap_or(json!({}));
     let streaming = snapshot.pointer("/execution/streaming").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -608,6 +610,57 @@ async fn resolve_tools(pool: &SqlitePool, snapshot: &Value) -> Vec<GrantedTool> 
                 adapter_ref: body.get("adapterRef").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 approval,
                 scopes,
+                mcp_server: None,
+            });
+        }
+    }
+    out
+}
+
+/// Resolve tools from the agent's attached MCP servers. Each published `mcp`
+/// resource in `mcpServers` is connected to and its tools discovered; every tool
+/// becomes a `GrantedTool` backed by that server. Discovery failures are skipped
+/// (an unreachable server shouldn't abort the whole run before it starts).
+async fn resolve_mcp_tools(pool: &SqlitePool, snapshot: &Value) -> Vec<GrantedTool> {
+    use crate::runtime::mcp::McpServerConfig;
+    let mut out = Vec::new();
+    let Some(refs) = snapshot.get("mcpServers").and_then(|t| t.as_array()) else {
+        return out;
+    };
+    for r in refs {
+        let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let version = r.get("version").and_then(|v| v.as_str());
+        // Per-attachment approval policy for this server's tools (default: never).
+        let approval = r.get("approval").and_then(|v| v.as_str()).unwrap_or("never").to_string();
+
+        let Ok(Some(body)) = registry::get_published_body(pool, id, version).await else {
+            continue;
+        };
+        if !body.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true) {
+            continue;
+        }
+        let server = McpServerConfig::from_body(&body);
+        let server_name = body.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+        let Ok(tools) = crate::runtime::mcp::list_tools(&server).await else {
+            continue;
+        };
+        for t in tools {
+            out.push(GrantedTool {
+                // Namespace the grant id so tools from different servers don't collide.
+                id: format!("{id}__{}", t.name),
+                name: t.name.clone(),
+                description: format!("[{server_name}] {}", t.description),
+                input_schema: t.input_schema,
+                // MCP tools may have side effects; treat as write so `on_write`
+                // gating applies, but the attachment's own policy drives it.
+                operation: "write".into(),
+                adapter_ref: format!("mcp:{id}"),
+                approval: approval.clone(),
+                scopes: vec![],
+                mcp_server: Some(server.clone()),
             });
         }
     }

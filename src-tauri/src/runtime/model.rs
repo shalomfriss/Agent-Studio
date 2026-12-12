@@ -7,6 +7,7 @@
 //! credentials. Real providers live in `providers`.
 
 use crate::runtime::conversation::{Conversation, PendingToolCall};
+use crate::runtime::mcp::McpServerConfig;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -22,6 +23,9 @@ pub struct GrantedTool {
     pub adapter_ref: String,
     pub approval: String,
     pub scopes: Vec<String>,
+    /// When set, this tool is backed by an MCP server: invoking it calls the
+    /// tool named by `name` on that server (instead of a local adapter).
+    pub mcp_server: Option<McpServerConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Default)]

@@ -716,6 +716,7 @@ async fn resolve_dependencies(
             }
             collect_ref_array(pool, &body, "skills", "/skills", &mut pins, &mut errors).await?;
             collect_ref_array(pool, &body, "tools", "/tools", &mut pins, &mut errors).await?;
+            collect_ref_array(pool, &body, "mcpServers", "/mcpServers", &mut pins, &mut errors).await?;
             collect_ref_array(pool, &body, "evaluators", "/evaluators", &mut pins, &mut errors).await?;
             if let Some(ctx) = body.get("context") {
                 collect_ref_array(pool, ctx, "sources", "/context/sources", &mut pins, &mut errors)

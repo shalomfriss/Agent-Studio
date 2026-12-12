@@ -32,6 +32,7 @@ pub fn collect_refs(kind: ResourceKind, body: &Value) -> Vec<RefHit> {
             }
             array_ids(&mut out, body, "skills", "skill");
             array_ids(&mut out, body, "tools", "tool");
+            array_ids(&mut out, body, "mcpServers", "mcp");
             array_ids(&mut out, body, "evaluators", "evaluator");
             if let Some(sources) = body.pointer("/context/sources").and_then(|v| v.as_array()) {
                 for (i, s) in sources.iter().enumerate() {
