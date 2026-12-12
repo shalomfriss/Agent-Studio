@@ -10,7 +10,8 @@
 //! dialect for input/output is JSON Schema 2020-12 (see `schema` module).
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// Kinds of independently versioned resources in the registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,6 +392,46 @@ pub struct ModelCapabilities {
     pub reasoning: bool,
 }
 
+/// Full set of LiteLLM / OpenAI-compatible completion parameters that can be
+/// pinned on a model profile and threaded into every request. All optional; a
+/// provider adapter emits only the ones it supports (and merges `extra_params`
+/// for anything not modeled here). Field names mirror the LiteLLM/OpenAI wire
+/// keys in camelCase.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    /// `"text"` | `"json_object"` | `"json_schema"`. `None` keeps the harness
+    /// default (JSON object, since structured output is schema-validated).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<String>,
+    /// `"low"` | `"medium"` | `"high"` for reasoning models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_headers: BTreeMap<String, String>,
+    /// Arbitrary pass-through keys merged verbatim into the request body.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extra_params: Map<String, Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelProfile {
@@ -400,21 +441,55 @@ pub struct ModelProfile {
     pub slug: String,
     #[serde(default)]
     pub description: String,
-    /// Provider adapter key, e.g. "fake", "anthropic".
+    /// Provider adapter key, e.g. "fake", "anthropic", "litellm".
     pub provider: String,
-    /// Provider model identifier, e.g. "claude-opus-4-8".
+    /// Provider model identifier, e.g. "claude-opus-4-8" or a LiteLLM model
+    /// string like "anthropic/claude-opus-4-8".
     pub model_id: String,
     #[serde(default)]
     pub endpoint_ref: Option<String>,
     #[serde(default)]
     pub credential_ref: Option<String>,
+    /// Base URL for OpenAI-compatible providers (`openai`, `litellm`). For
+    /// `litellm` this points at a LiteLLM proxy/gateway (default
+    /// http://localhost:4000); for `openai` it overrides the default endpoint.
+    #[serde(default)]
+    pub api_base: Option<String>,
     pub capabilities: ModelCapabilities,
     #[serde(default = "default_context_limit")]
     pub context_limit: u32,
+    /// Deprecated in favor of `params.temperature`; still read as a fallback.
     #[serde(default)]
     pub default_temperature: Option<f64>,
+    #[serde(default)]
+    pub params: ModelParams,
 }
 
 fn default_context_limit() -> u32 {
     200_000
+}
+
+impl ModelParams {
+    /// Parse completion params from a model-profile body (`body.params`),
+    /// falling back to legacy top-level `defaultTemperature`. Tolerant: a
+    /// malformed `params` yields defaults.
+    pub fn from_body(body: &Value) -> Self {
+        let mut params: ModelParams = body
+            .get("params")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        if params.temperature.is_none() {
+            params.temperature = body.get("defaultTemperature").and_then(|v| v.as_f64());
+        }
+        params
+    }
+
+    /// Apply an agent-level temperature override (wins over the profile value).
+    pub fn with_temperature_override(mut self, temperature: Option<f64>) -> Self {
+        if let Some(t) = temperature {
+            self.temperature = Some(t);
+        }
+        self
+    }
 }
