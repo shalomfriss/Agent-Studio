@@ -927,6 +927,25 @@
   color: var(--color-text-muted);
   font-size: var(--fs-meta);
 }
+.trace__at {
+  margin-left: auto;
+  color: var(--color-text-faint);
+  font-size: var(--fs-micro);
+}
+.trace__preview {
+  margin: 2px 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-micro);
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.9;
+}
+.runview__tracehead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
 .trace__payload {
   margin: var(--sp-2) 0 0;
   background: var(--color-base);

@@ -18,6 +18,7 @@ export function RunView({
   onReplay?: () => void;
 }) {
   const { detail, events, cancel, isTerminal } = ctrl;
+  const [allOpen, setAllOpen] = useState(false);
 
   if (ctrl.loading && !detail) return <div className="runview__empty">Loading run…</div>;
   if (ctrl.error) return <div className="runview__empty field__error">{ctrl.error}</div>;
@@ -63,23 +64,30 @@ export function RunView({
 
       <div className="runview__cols">
         <div className="runview__main">
-          {streamText && !isTerminal && (
+          {streamText && (
             <div className="streambox">
-              <span className="streambox__label">Streaming…</span>
+              <span className="streambox__label">{isTerminal ? "Model output (streamed)" : "Streaming…"}</span>
               <span className="mono">{streamText}</span>
             </div>
           )}
-          <h3 className="runview__h">Execution trace</h3>
+          <div className="runview__tracehead">
+            <h3 className="runview__h">Execution trace</h3>
+            {traceEvents.length > 0 && (
+              <button className="link" onClick={() => setAllOpen((v) => !v)}>
+                {allOpen ? "Collapse all" : "Expand all"}
+              </button>
+            )}
+          </div>
           <ol className="trace">
             {traceEvents.map((ev) => (
-              <TraceCard key={ev.seq} ev={ev} />
+              <TraceCard key={ev.seq} ev={ev} forceOpen={allOpen} />
             ))}
             {traceEvents.length === 0 && <li className="trace__empty">Waiting for events…</li>}
           </ol>
 
           {detail.output != null && (
             <div className="outputblock">
-              <h3 className="runview__h">Output · JSON</h3>
+              <h3 className="runview__h">Final output (from the model) · JSON</h3>
               <pre className="codeblock mono">{JSON.stringify(detail.output, null, 2)}</pre>
             </div>
           )}
@@ -187,19 +195,22 @@ function BudgetRow({ label, value, max, unit }: { label: string; value: number; 
   );
 }
 
-function TraceCard({ ev }: { ev: RunEventDto }) {
+function TraceCard({ ev, forceOpen }: { ev: RunEventDto; forceOpen: boolean }) {
   const [open, setOpen] = useState(false);
-  const { title, detail, tone } = describe(ev);
+  const show = open || forceOpen;
+  const { title, detail, tone, preview } = describe(ev);
   return (
     <li className="trace__item">
       <span className={`trace__dot trace__dot--${tone}`} />
       <div className="trace__body">
-        <button className="trace__header" onClick={() => setOpen((o) => !o)}>
+        <button className="trace__header" onClick={() => setOpen((o) => !o)} aria-expanded={show}>
           <span className="trace__seq mono">{String(ev.seq).padStart(2, "0")}</span>
           <span className="trace__title">{title}</span>
           <span className="trace__detail">{detail}</span>
+          <span className="trace__at mono">{timeOf(ev.at)}</span>
         </button>
-        {open && <pre className="trace__payload mono">{JSON.stringify(ev.payload, null, 2)}</pre>}
+        {preview && !show && <div className="trace__preview mono">{preview}</div>}
+        {show && <pre className="trace__payload mono">{JSON.stringify(ev.payload, null, 2)}</pre>}
       </div>
     </li>
   );
@@ -207,31 +218,86 @@ function TraceCard({ ev }: { ev: RunEventDto }) {
 
 type Tone = "accent" | "success" | "warning" | "danger" | "muted";
 
-function describe(ev: RunEventDto): { title: string; detail: string; tone: Tone } {
+/** Short one-line JSON/text preview shown under a trace row without expanding. */
+function compact(v: unknown, max = 160): string {
+  if (v == null) return "";
+  const s = typeof v === "string" ? v : JSON.stringify(v);
+  const oneLine = s.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? oneLine.slice(0, max) + "…" : oneLine;
+}
+
+function timeOf(at: string): string {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString(undefined, { hour12: false });
+}
+
+function describe(ev: RunEventDto): { title: string; detail: string; tone: Tone; preview?: string } {
   const p = ev.payload as JsonObject;
   switch (ev.kind) {
     case "run.started":
       return { title: "Run started", detail: `${p.name ?? "Agent"} resolved`, tone: "success" };
+    case "context.assembled": {
+      const skills = Array.isArray(p.skills) ? (p.skills as unknown[]) : [];
+      return {
+        title: "Context assembled",
+        detail: `${skills.length} skill(s) · ${p.knowledgeChunks ?? 0} chunk(s) · ${p.instructionChars ?? 0} chars`,
+        tone: "muted",
+        preview: skills.length ? `skills: ${compact(skills)}` : undefined,
+      };
+    }
     case "model.request":
-      return { title: "Model request", detail: p.repairing ? "Repair turn" : "Context compiled", tone: "accent" };
+      return {
+        title: `Model request · turn ${p.turn ?? "?"}`,
+        detail: p.repairing ? "Repair turn (output was invalid)" : "Prompt sent to the model",
+        tone: "accent",
+      };
     case "tool.requested":
-      return { title: "Tool requested", detail: String(p.toolId ?? ""), tone: "accent" };
+      return {
+        title: "Tool requested",
+        detail: String(p.toolId ?? ""),
+        tone: "accent",
+        preview: `args: ${compact(p.args)}`,
+      };
     case "tool.completed":
       return p.error
-        ? { title: "Tool failed", detail: errText(p.error), tone: "danger" }
-        : { title: "Tool completed", detail: `${p.toolId ?? ""} · ${p.ms ?? 0} ms`, tone: "success" };
-    case "model.completed":
-      return { title: "Model response", detail: String(p.text ?? "Structured output"), tone: "accent" };
+        ? { title: "Tool failed", detail: `${p.toolId ?? ""} — ${errText(p.error)}`, tone: "danger", preview: compact(p.error) }
+        : {
+            title: "Tool completed",
+            detail: `${p.toolId ?? ""} · ${p.ms ?? 0} ms`,
+            tone: "success",
+            preview: `result: ${compact(p.result)}`,
+          };
+    case "model.delta":
+      return { title: "Model delta", detail: "streaming", tone: "muted", preview: compact(p.text) };
+    case "model.completed": {
+      const u = (p.usage as JsonObject) ?? {};
+      const text = String(p.text ?? "");
+      return {
+        title: "Model response",
+        detail: `${u.inputTokens ?? 0}→${u.outputTokens ?? 0} tok`,
+        tone: "accent",
+        preview: text && text !== "Model response" ? text : undefined,
+      };
+    }
     case "approval.requested":
       return p.status === "expired"
         ? { title: "Approval expired", detail: "", tone: "warning" }
-        : { title: "Approval requested", detail: `${p.toolId ?? ""} · ${p.operation ?? ""}`, tone: "warning" };
-    case "eval.completed":
+        : {
+            title: "Approval requested",
+            detail: `${p.toolId ?? ""} · ${p.operation ?? ""}`,
+            tone: "warning",
+            preview: `args: ${compact(p.args)}`,
+          };
+    case "eval.completed": {
+      const name = String(p.evaluator ?? "evaluator");
+      const kind = p.evaluatorType ? ` (${p.evaluatorType})` : "";
+      const score = p.score != null ? ` · score ${p.score}` : "";
       return p.pass
-        ? { title: "Evaluation", detail: "Schema passed", tone: "success" }
-        : { title: "Evaluation", detail: `Schema failed — ${String(p.feedback ?? "repairing")}`, tone: "warning" };
+        ? { title: `Evaluation: ${name}${kind}`, detail: `pass${score}`, tone: "success", preview: p.feedback ? compact(p.feedback) : undefined }
+        : { title: `Evaluation: ${name}${kind}`, detail: `fail${score}`, tone: "warning", preview: compact(p.feedback ?? "repairing") };
+    }
     case "run.status":
-      return { title: `Run ${p.status}`, detail: "", tone: toneForStatus(String(p.status)) };
+      return { title: `Run ${p.status}`, detail: p.error ? errText(p.error) : "", tone: toneForStatus(String(p.status)) };
     case "workflow.started":
       return { title: "Workflow started", detail: String(p.name ?? ""), tone: "success" };
     case "workflow.status":
