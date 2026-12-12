@@ -278,6 +278,9 @@ fn validate_model(body: &Value) -> ValidationResult {
 
     // API providers need a credential reference; the fake adapter and local CLI
     // providers (which use their own login) do not.
+    // API providers need a credential reference; the fake adapter and local CLI
+    // providers (which use their own login) do not. LiteLLM gateways MAY be
+    // keyless (a local proxy), so a missing credential is not flagged there.
     let needs_credential = matches!(model.provider.as_str(), "anthropic" | "openai");
     if needs_credential && model.credential_ref.as_deref().unwrap_or("").is_empty() {
         c.warn(
@@ -285,7 +288,47 @@ fn validate_model(body: &Value) -> ValidationResult {
             "API providers need a credential reference (keychain secret name)",
         );
     }
+
+    // Range-check the pinned completion params so bad values surface pre-publish.
+    validate_params(&mut c, &model.params);
     c.finish()
+}
+
+/// Range-check the LiteLLM/OpenAI completion params against documented limits.
+fn validate_params(c: &mut Collector, p: &ModelParams) {
+    if let Some(t) = p.temperature {
+        if !(0.0..=2.0).contains(&t) {
+            c.error("/params/temperature", "temperature must be between 0 and 2");
+        }
+    }
+    if let Some(v) = p.top_p {
+        if !(0.0..=1.0).contains(&v) {
+            c.error("/params/topP", "topP must be between 0 and 1");
+        }
+    }
+    if let Some(v) = p.frequency_penalty {
+        if !(-2.0..=2.0).contains(&v) {
+            c.error("/params/frequencyPenalty", "frequencyPenalty must be between -2 and 2");
+        }
+    }
+    if let Some(v) = p.presence_penalty {
+        if !(-2.0..=2.0).contains(&v) {
+            c.error("/params/presencePenalty", "presencePenalty must be between -2 and 2");
+        }
+    }
+    if let Some(0) = p.max_tokens {
+        c.error("/params/maxTokens", "maxTokens must be greater than 0 (leave blank for the provider default)");
+    }
+    if let Some(ref r) = p.response_format {
+        if !matches!(r.as_str(), "text" | "json_object" | "json_schema") {
+            c.error("/params/responseFormat", "responseFormat must be text, json_object, or json_schema");
+        }
+    }
+    if let Some(ref e) = p.reasoning_effort {
+        if !matches!(e.as_str(), "low" | "medium" | "high") {
+            c.error("/params/reasoningEffort", "reasoningEffort must be low, medium, or high");
+        }
+    }
 }
 
 // --- small helpers -------------------------------------------------------

@@ -497,8 +497,9 @@ pub async fn connect_provider(
     provider: String,
     api_key: String,
     model_id: String,
+    api_base: Option<String>,
 ) -> AppResult<()> {
-    crate::provider_connections::connect(&state.pool, &provider, &api_key, &model_id).await
+    crate::provider_connections::connect(&state.pool, &provider, &api_key, &model_id, api_base.as_deref()).await
 }
 
 #[tauri::command]
@@ -535,7 +536,8 @@ pub async fn test_model_connection(state: State<'_, AppState>, id: String) -> Ap
         provider: b.get("provider").and_then(|v| v.as_str()).unwrap_or("fake").to_string(),
         model_id: b.get("modelId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         credential_ref: b.get("credentialRef").and_then(|v| v.as_str()).map(str::to_string),
-        temperature: b.get("defaultTemperature").and_then(|v| v.as_f64()),
+        api_base: b.get("apiBase").and_then(|v| v.as_str()).map(str::to_string),
+        params: crate::contracts::ModelParams::from_body(b),
     };
     test_connection(&model).await
 }

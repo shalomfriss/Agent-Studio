@@ -437,17 +437,20 @@ fn chunk_text(text: &str, size: usize) -> Vec<String> {
 ///   3. Otherwise an error — never a silent fake substitution. (The offline/fake
 ///      adapter only runs when it is explicitly chosen in 1 or 2.)
 async fn resolve_model(pool: &SqlitePool, snapshot: &Value) -> Result<ResolvedModel, Terminal> {
+    use crate::contracts::ModelParams;
     let m = snapshot.get("model");
     let agent_temp = m.and_then(|m| m.get("temperature")).and_then(|v| v.as_f64());
 
-    // 1. Active connected provider wins (portability).
+    // 1. Active connected provider wins (portability). The agent's temperature
+    //    still overrides the connection's default.
     if let Some(conn) = crate::provider_connections::default_connection(pool).await {
         let credential_ref = if conn.secret_name.is_empty() { None } else { Some(conn.secret_name) };
         return Ok(ResolvedModel {
             provider: conn.provider,
             model_id: conn.model_id,
             credential_ref,
-            temperature: agent_temp,
+            api_base: conn.api_base,
+            params: conn.params.with_temperature_override(agent_temp),
         });
     }
 
@@ -458,7 +461,8 @@ async fn resolve_model(pool: &SqlitePool, snapshot: &Value) -> Result<ResolvedMo
                 provider: provider.to_string(),
                 model_id: m.get("modelId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                 credential_ref: m.get("credentialRef").and_then(|v| v.as_str()).map(str::to_string),
-                temperature: agent_temp,
+                api_base: m.get("apiBase").and_then(|v| v.as_str()).map(str::to_string),
+                params: ModelParams::from_body(m).with_temperature_override(agent_temp),
             });
         }
         // 2b. The agent's explicit published model profile.
@@ -470,7 +474,8 @@ async fn resolve_model(pool: &SqlitePool, snapshot: &Value) -> Result<ResolvedMo
                     provider: body.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     model_id: body.get("modelId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     credential_ref: body.get("credentialRef").and_then(|v| v.as_str()).map(str::to_string),
-                    temperature: agent_temp.or_else(|| body.get("defaultTemperature").and_then(|v| v.as_f64())),
+                    api_base: body.get("apiBase").and_then(|v| v.as_str()).map(str::to_string),
+                    params: ModelParams::from_body(&body).with_temperature_override(agent_temp),
                 });
             }
         }
