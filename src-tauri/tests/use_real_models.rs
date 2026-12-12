@@ -47,7 +47,7 @@ async fn use_real_models() {
     let pool = db::init_pool(&std::path::PathBuf::from(&src)).await.unwrap();
 
     // Connect codex as the ACTIVE provider — this drives every agent (portable).
-    provider_connections::connect(&pool, "codex-cli", "", "").await.expect("connect codex (is it on PATH + signed in?)");
+    provider_connections::connect(&pool, "codex-cli", "", "", None).await.expect("connect codex (is it on PATH + signed in?)");
     provider_connections::set_default(&pool, "codex-cli").await.unwrap();
     println!("Active provider: codex-cli (default)\n");
 

@@ -66,7 +66,7 @@ async fn run_two_agent_chain_on_codex() {
     let pool = fresh_pool().await;
 
     // Connect the local codex CLI (no API key) and make it the default provider.
-    provider_connections::connect(&pool, "codex-cli", "", "").await.expect("connect codex-cli (is `codex` on PATH + signed in?)");
+    provider_connections::connect(&pool, "codex-cli", "", "", None).await.expect("connect codex-cli (is `codex` on PATH + signed in?)");
     provider_connections::set_default(&pool, "codex-cli").await.unwrap();
     let codex_profile = provider_connections::list(&pool)
         .await

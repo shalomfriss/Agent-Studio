@@ -11,7 +11,7 @@
 //! adapter. Consumer chat subscriptions are reachable *only* through their
 //! official CLI this way, never by unofficial API use.
 
-use crate::contracts::ResourceKind;
+use crate::contracts::{ModelParams, ResourceKind};
 use crate::error::{AppError, AppResult};
 use crate::registry;
 use crate::runtime::providers::{binary_available, cli_binary, test_connection, ResolvedModel};
@@ -21,11 +21,16 @@ use serde::Serialize;
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
 
-pub const API_PROVIDERS: &[&str] = &["anthropic", "openai"];
+pub const API_PROVIDERS: &[&str] = &["anthropic", "openai", "litellm"];
 pub const CLI_PROVIDERS: &[&str] = &["claude-cli", "codex-cli"];
 
 fn is_cli(p: &str) -> bool {
     CLI_PROVIDERS.contains(&p)
+}
+/// LiteLLM is OpenAI-compatible but reaches any backend via a proxy/gateway URL
+/// and may be keyless, so it gets a few special cases below.
+fn is_litellm(p: &str) -> bool {
+    p == "litellm"
 }
 fn is_supported(p: &str) -> bool {
     API_PROVIDERS.contains(&p) || CLI_PROVIDERS.contains(&p)
@@ -37,8 +42,10 @@ pub struct ProviderConnection {
     pub provider: String,
     pub kind: String, // "api" | "cli"
     pub model_id: String,
+    /// OpenAI-compatible base URL (litellm only; None elsewhere).
+    pub api_base: Option<String>,
     pub has_key: bool,   // API: key stored
-    pub available: bool, // API: key present; CLI: binary detected
+    pub available: bool, // API: key present; CLI: binary detected; litellm: connected
     pub is_default: bool,
     pub model_profile_id: Option<String>,
 }
@@ -48,7 +55,9 @@ pub struct ProviderConnection {
 pub struct DefaultModel {
     pub provider: String,
     pub model_id: String,
-    pub secret_name: String, // empty for CLI providers
+    pub secret_name: String, // empty for CLI / keyless providers
+    pub api_base: Option<String>,
+    pub params: ModelParams,
 }
 
 fn secret_name(provider: &str) -> String {
@@ -59,6 +68,7 @@ fn display_name(provider: &str, model_id: &str) -> String {
     let label = match provider {
         "anthropic" => "Claude",
         "openai" => "OpenAI",
+        "litellm" => "LiteLLM",
         "claude-cli" => "Claude Code CLI",
         "codex-cli" => "Codex CLI",
         other => other,
@@ -74,13 +84,26 @@ fn default_model_id(provider: &str) -> &'static str {
     match provider {
         "anthropic" => "claude-opus-4-8",
         "openai" => "gpt-4o",
-        _ => "", // CLI: use the CLI's own default model unless the user sets one
+        // litellm: the user names a LiteLLM model string; CLI: the CLI's default.
+        _ => "",
+    }
+}
+
+/// Default OpenAI-compatible base URL for a provider (litellm only).
+fn default_api_base(provider: &str) -> &'static str {
+    match provider {
+        "litellm" => "http://localhost:4000",
+        _ => "",
     }
 }
 
 fn available(provider: &str, secret: &str) -> bool {
     if is_cli(provider) {
         binary_available(cli_binary(provider))
+    } else if is_litellm(provider) {
+        // A LiteLLM gateway's reachability is only known at call time; treat a
+        // connected litellm provider as available (a key is optional).
+        true
     } else {
         secrets::get_secret_value(secret).is_some()
     }
@@ -88,7 +111,7 @@ fn available(provider: &str, secret: &str) -> bool {
 
 pub async fn list(pool: &SqlitePool) -> AppResult<Vec<ProviderConnection>> {
     let rows = sqlx::query(
-        "SELECT provider, model_id, secret_name, model_profile_id, is_default FROM provider_connections",
+        "SELECT provider, model_id, secret_name, api_base, model_profile_id, is_default FROM provider_connections",
     )
     .fetch_all(pool)
     .await?;
@@ -104,6 +127,7 @@ pub async fn list(pool: &SqlitePool) -> AppResult<Vec<ProviderConnection>> {
                     provider: provider.to_string(),
                     kind: kind.to_string(),
                     model_id: r.get("model_id"),
+                    api_base: r.get("api_base"),
                     has_key: !is_cli(provider) && secrets::get_secret_value(&secret).is_some(),
                     available: available(provider, &secret),
                     is_default: r.get::<i64, _>("is_default") != 0,
@@ -114,6 +138,7 @@ pub async fn list(pool: &SqlitePool) -> AppResult<Vec<ProviderConnection>> {
                 provider: provider.to_string(),
                 kind: kind.to_string(),
                 model_id: default_model_id(provider).to_string(),
+                api_base: if is_litellm(provider) { Some(default_api_base(provider).to_string()) } else { None },
                 has_key: false,
                 available: is_cli(provider) && binary_available(cli_binary(provider)),
                 is_default: false,
@@ -131,12 +156,25 @@ pub async fn connect(
     provider: &str,
     api_key: &str,
     model_id: &str,
+    api_base: Option<&str>,
 ) -> AppResult<()> {
     if !is_supported(provider) {
         return Err(AppError::bad_request(format!("provider '{provider}' is not supported")));
     }
     let cli = is_cli(provider);
+    let litellm = is_litellm(provider);
     let model_id = if model_id.trim().is_empty() { default_model_id(provider) } else { model_id.trim() };
+
+    if litellm && model_id.is_empty() {
+        return Err(AppError::bad_request(
+            "a LiteLLM model string is required, e.g. anthropic/claude-opus-4-8",
+        ));
+    }
+    let api_base = api_base
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or_else(|| litellm.then(|| default_api_base(provider).to_string()));
 
     let secret = if cli {
         if !binary_available(cli_binary(provider)) {
@@ -146,6 +184,15 @@ pub async fn connect(
             )));
         }
         String::new() // CLI providers hold no key
+    } else if litellm {
+        // LiteLLM gateways may be keyless; store a key only if one was supplied.
+        if api_key.trim().is_empty() {
+            String::new()
+        } else {
+            let name = secret_name(provider);
+            secrets::set_secret(pool, &name, api_key.trim(), Some("LiteLLM gateway key")).await?;
+            name
+        }
     } else {
         if api_key.trim().is_empty() {
             return Err(AppError::bad_request("API key is required"));
@@ -162,19 +209,20 @@ pub async fn connect(
             .await?
             .flatten();
 
-    let credential = if cli { None } else { Some(secret.as_str()) };
-    let profile_id = upsert_profile(pool, existing, provider, model_id, credential).await?;
+    let credential = if secret.is_empty() { None } else { Some(secret.as_str()) };
+    let profile_id = upsert_profile(pool, existing, provider, model_id, credential, api_base.as_deref()).await?;
 
     let now = util::now_rfc3339();
     sqlx::query(
-        "INSERT INTO provider_connections (provider, model_id, secret_name, model_profile_id, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5) \
+        "INSERT INTO provider_connections (provider, model_id, secret_name, api_base, model_profile_id, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) \
          ON CONFLICT(provider) DO UPDATE SET model_id = excluded.model_id, secret_name = excluded.secret_name, \
-           model_profile_id = excluded.model_profile_id, updated_at = excluded.updated_at",
+           api_base = excluded.api_base, model_profile_id = excluded.model_profile_id, updated_at = excluded.updated_at",
     )
     .bind(provider)
     .bind(model_id)
     .bind(&secret)
+    .bind(&api_base)
     .bind(&profile_id)
     .bind(&now)
     .execute(pool)
@@ -195,15 +243,25 @@ async fn upsert_profile(
     provider: &str,
     model_id: &str,
     credential: Option<&str>,
+    api_base: Option<&str>,
 ) -> AppResult<String> {
     let cli = is_cli(provider);
+    let litellm = is_litellm(provider);
+    let description = if cli {
+        format!("Local {} CLI (uses its own login).", cli_binary(provider))
+    } else if litellm {
+        format!("LiteLLM gateway at {}.", api_base.unwrap_or(default_api_base(provider)))
+    } else {
+        format!("Connected {provider} account.")
+    };
     let body = json!({
         "name": display_name(provider, model_id),
-        "description": if cli { format!("Local {} CLI (uses its own login).", cli_binary(provider)) } else { format!("Connected {provider} account.") },
+        "description": description,
         "provider": provider,
         "modelId": model_id,
         "endpointRef": null,
         "credentialRef": credential,
+        "apiBase": api_base,
         "capabilities": { "tools": !cli, "structuredOutput": true, "streaming": !cli, "reasoning": false },
         "contextLimit": 200000,
         "defaultTemperature": null
@@ -258,7 +316,7 @@ pub async fn clear_default(pool: &SqlitePool) -> AppResult<()> {
 /// API, binary detected for CLI).
 pub async fn default_connection(pool: &SqlitePool) -> Option<DefaultModel> {
     let row = sqlx::query(
-        "SELECT provider, model_id, secret_name FROM provider_connections WHERE is_default = 1 LIMIT 1",
+        "SELECT provider, model_id, secret_name, api_base FROM provider_connections WHERE is_default = 1 LIMIT 1",
     )
     .fetch_optional(pool)
     .await
@@ -269,16 +327,32 @@ pub async fn default_connection(pool: &SqlitePool) -> Option<DefaultModel> {
     if !available(&provider, &secret) {
         return None; // default set but unusable → fall back to offline
     }
-    Some(DefaultModel { provider, model_id: row.get("model_id"), secret_name: secret })
+    Some(DefaultModel {
+        provider,
+        model_id: row.get("model_id"),
+        secret_name: secret,
+        api_base: row.get("api_base"),
+        // Connected providers use provider defaults; the full parameter surface
+        // is a model-profile feature (set in the Model editor).
+        params: ModelParams::default(),
+    })
 }
 
 pub async fn test(pool: &SqlitePool, provider: &str) -> AppResult<String> {
-    let model_id: String = sqlx::query_scalar("SELECT model_id FROM provider_connections WHERE provider = ?1")
+    let row = sqlx::query("SELECT model_id, secret_name, api_base FROM provider_connections WHERE provider = ?1")
         .bind(provider)
         .fetch_optional(pool)
         .await?
         .ok_or_else(|| AppError::bad_request("provider is not connected"))?;
-    let credential_ref = if is_cli(provider) { None } else { Some(secret_name(provider)) };
-    let model = ResolvedModel { provider: provider.to_string(), model_id, credential_ref, temperature: None };
+    let model_id: String = row.get("model_id");
+    let secret: String = row.get("secret_name");
+    let credential_ref = if secret.is_empty() { None } else { Some(secret) };
+    let model = ResolvedModel {
+        provider: provider.to_string(),
+        model_id,
+        credential_ref,
+        api_base: row.get("api_base"),
+        params: ModelParams::default(),
+    };
     test_connection(&model).await
 }
