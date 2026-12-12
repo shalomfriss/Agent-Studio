@@ -120,7 +120,7 @@ spec's acceptance criteria plus the post-MVP features:
 | Artifacts (skill resource files) | `tests/artifacts.rs` |
 | Provider request/response mapping, CLI prompt, path/egress policy | `src/*` unit tests |
 
-### Using real providers (Claude / OpenAI)
+### Using real providers (Claude / OpenAI / LiteLLM)
 
 The default **fake** provider needs no setup. To use a real model:
 
@@ -130,6 +130,32 @@ The default **fake** provider needs no setup. To use a real model:
    **Model identifier** (e.g. `claude-opus-4-8`, `gpt-4o`), and the
    **Credential reference** to the secret name. Click **Test connection**.
 3. Publish the profile and reference it from an agent.
+
+**LiteLLM** — set Provider to `litellm` (or use the Providers → LiteLLM card) to
+reach 100+ models through a LiteLLM proxy / any OpenAI-compatible endpoint. Set
+the **API base URL** (default `http://localhost:4000`), a **Model identifier**
+that is a LiteLLM model string (e.g. `anthropic/claude-opus-4-8`), and —
+optionally — a gateway key. The full completion-parameter surface (temperature,
+max tokens, top-p/k, penalties, stop, seed, response format, reasoning effort,
+extra headers/params) is on the model profile's **Parameters** tab.
+
+### Local MCP servers (tools for agents)
+
+Agents can use tools from **Model Context Protocol** servers you define locally:
+
+1. **MCP → New** — register a server. Local **stdio** servers are supported
+   (a `command` + `args`; `env` names resolve from the keychain). Publish it.
+2. **Agent → Tools & MCP → Attach MCP server** — attach the published server and
+   choose an approval policy for its tools (default *never* = auto-allow; MCP
+   tools can have side effects, so *on write* / *always* gate them).
+3. Run the agent. At run time the harness connects to each attached server,
+   discovers its tools (`tools/list`), and offers them to the model; a tool call
+   runs `tools/call` on that server. Only local stdio servers run in this build
+   (remote http/sse fail with a clear message). The stdio client is covered by
+   `cargo test --test mcp -- --ignored`.
+
+> MCP is also how you give agents **web access** — attach a fetch/browser MCP
+> server (the built-in tools are local-only otherwise).
 
 Both adapters support multi-turn **tool calling** (the run loop threads
 `tool_use`/`tool_result` across turns) and coax structured output to the agent's
