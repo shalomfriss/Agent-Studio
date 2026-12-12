@@ -9,6 +9,7 @@ pub mod approvals;
 pub mod conversation;
 pub mod evaluators;
 pub mod events;
+pub mod mcp;
 pub mod model;
 pub mod providers;
 pub mod redact;
