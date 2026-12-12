@@ -7,11 +7,12 @@
 //! functions with unit tests; only the HTTP round-trip itself is unverified in
 //! this environment.
 
+use crate::contracts::ModelParams;
 use crate::error::{AppError, AppResult};
 use crate::runtime::conversation::{Conversation, PendingToolCall, Turn};
 use crate::runtime::model::{FakeModel, GrantedTool, ModelDecision, TurnUsage};
 use crate::secrets;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// Model identity resolved from the agent's pinned model profile.
 #[derive(Debug, Clone)]
@@ -19,16 +20,36 @@ pub struct ResolvedModel {
     pub provider: String,
     pub model_id: String,
     pub credential_ref: Option<String>,
-    pub temperature: Option<f64>,
+    /// Base URL for OpenAI-compatible providers (`openai`, `litellm`).
+    pub api_base: Option<String>,
+    /// Full completion parameter set to thread into the request.
+    pub params: ModelParams,
+}
+
+impl ResolvedModel {
+    /// Shorthand used by request builders.
+    pub fn temperature(&self) -> Option<f64> {
+        self.params.temperature
+    }
 }
 
 impl Default for ResolvedModel {
     fn default() -> Self {
-        ResolvedModel { provider: "fake".into(), model_id: "fake-structured".into(), credential_ref: None, temperature: None }
+        ResolvedModel {
+            provider: "fake".into(),
+            model_id: "fake-structured".into(),
+            credential_ref: None,
+            api_base: None,
+            params: ModelParams::default(),
+        }
     }
 }
 
 const DEFAULT_MAX_TOKENS: u32 = 2048;
+/// Default LiteLLM proxy / gateway endpoint (OpenAI-compatible).
+pub const LITELLM_DEFAULT_URL: &str = "http://localhost:4000/chat/completions";
+/// Default OpenAI chat-completions endpoint.
+pub const OPENAI_DEFAULT_URL: &str = "https://api.openai.com/v1/chat/completions";
 
 /// Dispatch one turn to the configured provider.
 pub async fn decide(
@@ -41,6 +62,7 @@ pub async fn decide(
     match model.provider.as_str() {
         "anthropic" => anthropic(model, conv, tools, output_schema, max_output_tokens).await,
         "openai" => openai(model, conv, tools, output_schema, max_output_tokens).await,
+        "litellm" => litellm(model, conv, tools, output_schema, max_output_tokens).await,
         "claude-cli" => cli(cli_binary(&model.provider), model, conv, tools, output_schema).await,
         "codex-cli" => cli(cli_binary(&model.provider), model, conv, tools, output_schema).await,
         "fake" => Ok(FakeModel.next_action(conv, tools, output_schema).await),
@@ -88,6 +110,13 @@ fn api_key(model: &ResolvedModel, provider: &str) -> AppResult<String> {
         .ok_or_else(|| AppError::bad_request(format!("{provider} model profile has no credentialRef — set one in Settings → Secrets")))?;
     secrets::get_secret_value(name)
         .ok_or_else(|| AppError::bad_request(format!("secret '{name}' is not set in the keychain")))
+}
+
+/// Resolve a credential only if the profile names one (LiteLLM gateways may be
+/// unauthenticated). A named-but-missing secret surfaces as `None`.
+fn optional_api_key(model: &ResolvedModel) -> Option<String> {
+    let name = model.credential_ref.as_deref().filter(|s| !s.is_empty())?;
+    secrets::get_secret_value(name)
 }
 
 // ---------------------------------------------------------------------------
@@ -156,24 +185,63 @@ pub fn build_anthropic_request(
         }
     }
 
+    let p = &model.params;
+    let max_tokens = p
+        .max_tokens
+        .or(if max_output_tokens == 0 { None } else { Some(max_output_tokens) })
+        .unwrap_or(DEFAULT_MAX_TOKENS);
     let mut req = json!({
         "model": model.model_id,
-        "max_tokens": if max_output_tokens == 0 { DEFAULT_MAX_TOKENS } else { max_output_tokens },
+        "max_tokens": max_tokens,
         "system": system,
         "messages": messages,
     });
-    if let Some(t) = model.temperature {
-        req["temperature"] = json!(t);
+    let obj = req.as_object_mut().unwrap();
+    if let Some(t) = p.temperature {
+        obj.insert("temperature".into(), json!(t));
     }
+    if let Some(v) = p.top_p {
+        obj.insert("top_p".into(), json!(v));
+    }
+    if let Some(v) = p.top_k {
+        obj.insert("top_k".into(), json!(v));
+    }
+    if !p.stop.is_empty() {
+        obj.insert("stop_sequences".into(), json!(p.stop));
+    }
+    if let Some(level) = reasoning_budget(p.reasoning_effort.as_deref()) {
+        obj.insert("thinking".into(), json!({ "type": "enabled", "budget_tokens": level }));
+    }
+    merge_extra(obj, &p.extra_params);
     if !tools.is_empty() {
-        req["tools"] = Value::Array(
-            tools
-                .iter()
-                .map(|t| json!({ "name": t.id, "description": t.description, "input_schema": t.input_schema }))
-                .collect(),
+        obj.insert(
+            "tools".into(),
+            Value::Array(
+                tools
+                    .iter()
+                    .map(|t| json!({ "name": t.id, "description": t.description, "input_schema": t.input_schema }))
+                    .collect(),
+            ),
         );
     }
     req
+}
+
+/// Map a reasoning-effort label to an Anthropic extended-thinking token budget.
+fn reasoning_budget(effort: Option<&str>) -> Option<u32> {
+    match effort {
+        Some("low") => Some(2_048),
+        Some("medium") => Some(8_192),
+        Some("high") => Some(16_384),
+        _ => None,
+    }
+}
+
+/// Merge arbitrary pass-through params into a request body (last-writer-wins).
+fn merge_extra(obj: &mut Map<String, Value>, extra: &Map<String, Value>) {
+    for (k, v) in extra {
+        obj.insert(k.clone(), v.clone());
+    }
 }
 
 pub fn parse_anthropic_response(payload: &Value) -> AppResult<ModelDecision> {
@@ -215,20 +283,69 @@ async fn openai(
     conv: &Conversation,
     tools: &[GrantedTool],
     output_schema: &Value,
-    _max_output_tokens: u32,
+    max_output_tokens: u32,
 ) -> AppResult<ModelDecision> {
-    let key = api_key(model, "openai")?;
-    let body = build_openai_request(model, conv, tools, output_schema);
-    let resp = reqwest::Client::new()
-        .post("https://api.openai.com/v1/chat/completions")
-        .header("authorization", format!("Bearer {key}"))
-        .header("content-type", "application/json")
+    let key = Some(api_key(model, "openai")?);
+    let url = chat_completions_url(model.api_base.as_deref(), OPENAI_DEFAULT_URL);
+    openai_chat("openai", model, conv, tools, output_schema, max_output_tokens, &url, key).await
+}
+
+/// LiteLLM provider: the OpenAI wire format against a LiteLLM proxy / gateway
+/// (or any OpenAI-compatible endpoint) named by `api_base`. One adapter reaches
+/// every model LiteLLM can route to. The credential is optional — a local proxy
+/// may be unauthenticated; when present it is sent as the Bearer (master/virtual)
+/// key.
+async fn litellm(
+    model: &ResolvedModel,
+    conv: &Conversation,
+    tools: &[GrantedTool],
+    output_schema: &Value,
+    max_output_tokens: u32,
+) -> AppResult<ModelDecision> {
+    let key = optional_api_key(model);
+    let url = chat_completions_url(model.api_base.as_deref(), LITELLM_DEFAULT_URL);
+    openai_chat("litellm", model, conv, tools, output_schema, max_output_tokens, &url, key).await
+}
+
+/// Shared OpenAI-compatible round-trip used by the `openai` and `litellm`
+/// adapters: build the request, POST it to `url` with an optional Bearer key and
+/// any configured extra headers, then parse the OpenAI-shaped response.
+#[allow(clippy::too_many_arguments)]
+async fn openai_chat(
+    provider: &str,
+    model: &ResolvedModel,
+    conv: &Conversation,
+    tools: &[GrantedTool],
+    output_schema: &Value,
+    max_output_tokens: u32,
+    url: &str,
+    key: Option<String>,
+) -> AppResult<ModelDecision> {
+    let body = build_openai_request(model, conv, tools, output_schema, max_output_tokens);
+    let mut req = reqwest::Client::new().post(url).header("content-type", "application/json");
+    if let Some(k) = key {
+        req = req.header("authorization", format!("Bearer {k}"));
+    }
+    for (name, value) in &model.params.extra_headers {
+        req = req.header(name, value);
+    }
+    let resp = req
         .json(&body)
         .send()
         .await
-        .map_err(|e| AppError::internal(format!("openai request failed: {e}")))?;
-    let payload = check_json(resp, "openai").await?;
+        .map_err(|e| AppError::internal(format!("{provider} request failed: {e}")))?;
+    let payload = check_json(resp, provider).await?;
     parse_openai_response(&payload)
+}
+
+/// Build the chat-completions endpoint URL: when `api_base` is set, append
+/// `/chat/completions` to it (so a LiteLLM proxy root, an Ollama `…/v1`, an
+/// OpenRouter `…/api/v1`, etc. all work); otherwise use the hardcoded fallback.
+pub fn chat_completions_url(api_base: Option<&str>, fallback: &str) -> String {
+    match api_base.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(base) => format!("{}/chat/completions", base.trim_end_matches('/')),
+        None => fallback.to_string(),
+    }
 }
 
 pub fn build_openai_request(
@@ -236,6 +353,7 @@ pub fn build_openai_request(
     conv: &Conversation,
     tools: &[GrantedTool],
     output_schema: &Value,
+    max_output_tokens: u32,
 ) -> Value {
     let system = format!(
         "{}\n\nWhen you produce the FINAL answer, respond with a JSON object that matches this JSON Schema:\n{}",
@@ -270,20 +388,61 @@ pub fn build_openai_request(
         }
     }
 
-    let mut req = json!({
-        "model": model.model_id,
-        "messages": messages,
-        "response_format": { "type": "json_object" },
-    });
-    if let Some(t) = model.temperature {
-        req["temperature"] = json!(t);
+    let mut req = json!({ "model": model.model_id, "messages": messages });
+    let obj = req.as_object_mut().unwrap();
+    let p = &model.params;
+
+    match p.response_format.as_deref() {
+        Some("text") => {}
+        Some(fmt) => {
+            obj.insert("response_format".into(), json!({ "type": fmt }));
+        }
+        None => {
+            obj.insert("response_format".into(), json!({ "type": "json_object" }));
+        }
     }
+
+    if let Some(t) = p.temperature {
+        obj.insert("temperature".into(), json!(t));
+    }
+    if let Some(v) = p.max_tokens.or(if max_output_tokens == 0 { None } else { Some(max_output_tokens) }) {
+        obj.insert("max_tokens".into(), json!(v));
+    }
+    if let Some(v) = p.top_p {
+        obj.insert("top_p".into(), json!(v));
+    }
+    if let Some(v) = p.top_k {
+        obj.insert("top_k".into(), json!(v));
+    }
+    if let Some(v) = p.frequency_penalty {
+        obj.insert("frequency_penalty".into(), json!(v));
+    }
+    if let Some(v) = p.presence_penalty {
+        obj.insert("presence_penalty".into(), json!(v));
+    }
+    if !p.stop.is_empty() {
+        obj.insert("stop".into(), json!(p.stop));
+    }
+    if let Some(v) = p.seed {
+        obj.insert("seed".into(), json!(v));
+    }
+    if let Some(v) = p.n {
+        obj.insert("n".into(), json!(v));
+    }
+    if let Some(level) = &p.reasoning_effort {
+        obj.insert("reasoning_effort".into(), json!(level));
+    }
+    merge_extra(obj, &p.extra_params);
+
     if !tools.is_empty() {
-        req["tools"] = Value::Array(
-            tools
-                .iter()
-                .map(|t| json!({ "type": "function", "function": { "name": t.id, "description": t.description, "parameters": t.input_schema } }))
-                .collect(),
+        obj.insert(
+            "tools".into(),
+            Value::Array(
+                tools
+                    .iter()
+                    .map(|t| json!({ "type": "function", "function": { "name": t.id, "description": t.description, "parameters": t.input_schema } }))
+                    .collect(),
+            ),
         );
     }
     req
@@ -488,9 +647,10 @@ pub async fn test_connection(model: &ResolvedModel) -> AppResult<String> {
         }
         "openai" => {
             let key = api_key(model, "openai")?;
+            let url = chat_completions_url(model.api_base.as_deref(), OPENAI_DEFAULT_URL);
             let body = json!({ "model": model.model_id, "max_tokens": 1, "messages": [{ "role": "user", "content": "ping" }] });
             let resp = reqwest::Client::new()
-                .post("https://api.openai.com/v1/chat/completions")
+                .post(url)
                 .header("authorization", format!("Bearer {key}"))
                 .json(&body)
                 .send()
@@ -498,6 +658,24 @@ pub async fn test_connection(model: &ResolvedModel) -> AppResult<String> {
                 .map_err(|e| AppError::internal(format!("openai request failed: {e}")))?;
             check_json(resp, "openai").await?;
             Ok("OpenAI connection OK".into())
+        }
+        "litellm" => {
+            let url = chat_completions_url(model.api_base.as_deref(), LITELLM_DEFAULT_URL);
+            let body = json!({ "model": model.model_id, "max_tokens": 1, "messages": [{ "role": "user", "content": "ping" }] });
+            let mut req = reqwest::Client::new().post(&url).header("content-type", "application/json");
+            if let Some(k) = optional_api_key(model) {
+                req = req.header("authorization", format!("Bearer {k}"));
+            }
+            for (name, value) in &model.params.extra_headers {
+                req = req.header(name, value);
+            }
+            let resp = req
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| AppError::internal(format!("litellm request failed: {e} (is a proxy reachable at {url}?)")))?;
+            check_json(resp, "litellm").await?;
+            Ok(format!("LiteLLM connection OK ({url})"))
         }
         other => Err(AppError::bad_request(format!("no adapter for provider '{other}'"))),
     }
@@ -551,12 +729,17 @@ mod tests {
             adapter_ref: "local.read_document".into(),
             approval: "never".into(),
             scopes: vec![],
+            mcp_server: None,
         }
+    }
+
+    fn model(provider: &str, model_id: &str, params: ModelParams) -> ResolvedModel {
+        ResolvedModel { provider: provider.into(), model_id: model_id.into(), credential_ref: None, api_base: None, params }
     }
 
     #[test]
     fn anthropic_request_threads_tools_and_results() {
-        let model = ResolvedModel { provider: "anthropic".into(), model_id: "claude-x".into(), credential_ref: None, temperature: Some(0.2) };
+        let model = model("anthropic", "claude-x", ModelParams { temperature: Some(0.2), ..Default::default() });
         let mut conv = Conversation::new("be helpful", json!({ "documentId": "doc_1" }));
         conv.push(Turn::Assistant {
             text: None,
@@ -623,9 +806,9 @@ mod tests {
 
     #[test]
     fn openai_request_and_parse_roundtrip() {
-        let model = ResolvedModel { provider: "openai".into(), model_id: "gpt-x".into(), credential_ref: None, temperature: None };
+        let model = model("openai", "gpt-x", ModelParams::default());
         let conv = Conversation::new("sys", json!({ "q": 1 }));
-        let req = build_openai_request(&model, &conv, &[tool()], &json!({ "type": "object" }));
+        let req = build_openai_request(&model, &conv, &[tool()], &json!({ "type": "object" }), 0);
         assert_eq!(req["model"], "gpt-x");
         assert_eq!(req["response_format"]["type"], "json_object");
         assert_eq!(req["tools"][0]["function"]["name"], "read_document");
@@ -654,5 +837,84 @@ mod tests {
             }
             _ => panic!("expected final"),
         }
+    }
+
+    #[test]
+    fn openai_request_applies_full_param_surface() {
+        let params = ModelParams {
+            temperature: Some(0.3),
+            max_tokens: Some(512),
+            top_p: Some(0.9),
+            top_k: Some(40),
+            frequency_penalty: Some(0.5),
+            presence_penalty: Some(-0.2),
+            stop: vec!["STOP".into(), "END".into()],
+            seed: Some(42),
+            reasoning_effort: Some("high".into()),
+            n: Some(1),
+            extra_params: serde_json::from_value(json!({ "logit_bias": { "50256": -100 } })).unwrap(),
+            ..Default::default()
+        };
+        let m = model("litellm", "anthropic/claude-x", params);
+        let conv = Conversation::new("sys", json!({ "q": 1 }));
+        let req = build_openai_request(&m, &conv, &[], &json!({ "type": "object" }), 2000);
+        assert_eq!(req["temperature"], 0.3);
+        assert_eq!(req["max_tokens"], 512);
+        assert_eq!(req["top_p"], 0.9);
+        assert_eq!(req["top_k"], 40);
+        assert_eq!(req["frequency_penalty"], 0.5);
+        assert_eq!(req["presence_penalty"], -0.2);
+        assert_eq!(req["stop"], json!(["STOP", "END"]));
+        assert_eq!(req["seed"], 42);
+        assert_eq!(req["reasoning_effort"], "high");
+        assert_eq!(req["n"], 1);
+        assert_eq!(req["logit_bias"]["50256"], -100);
+    }
+
+    #[test]
+    fn openai_request_falls_back_to_output_budget_for_max_tokens() {
+        let m = model("openai", "gpt-x", ModelParams::default());
+        let conv = Conversation::new("sys", json!({}));
+        let req = build_openai_request(&m, &conv, &[], &json!({ "type": "object" }), 1500);
+        assert_eq!(req["max_tokens"], 1500);
+    }
+
+    #[test]
+    fn openai_response_format_text_disables_json_constraint() {
+        let m = model("openai", "gpt-x", ModelParams { response_format: Some("text".into()), ..Default::default() });
+        let conv = Conversation::new("sys", json!({}));
+        let req = build_openai_request(&m, &conv, &[], &json!({ "type": "object" }), 0);
+        assert!(req.get("response_format").is_none());
+    }
+
+    #[test]
+    fn anthropic_request_applies_sampling_and_stop() {
+        let params = ModelParams {
+            temperature: Some(0.1),
+            top_p: Some(0.8),
+            top_k: Some(10),
+            max_tokens: Some(777),
+            stop: vec!["\n\nHuman:".into()],
+            reasoning_effort: Some("medium".into()),
+            ..Default::default()
+        };
+        let m = model("anthropic", "claude-x", params);
+        let conv = Conversation::new("sys", json!({ "q": 1 }));
+        let req = build_anthropic_request(&m, &conv, &[], &json!({ "type": "object" }), 2000);
+        assert_eq!(req["temperature"], 0.1);
+        assert_eq!(req["top_p"], 0.8);
+        assert_eq!(req["top_k"], 10);
+        assert_eq!(req["max_tokens"], 777);
+        assert_eq!(req["stop_sequences"], json!(["\n\nHuman:"]));
+        assert_eq!(req["thinking"]["type"], "enabled");
+        assert_eq!(req["thinking"]["budget_tokens"], 8_192);
+    }
+
+    #[test]
+    fn chat_url_joins_api_base_or_uses_fallback() {
+        assert_eq!(chat_completions_url(Some("http://localhost:4000"), LITELLM_DEFAULT_URL), "http://localhost:4000/chat/completions");
+        assert_eq!(chat_completions_url(Some("https://openrouter.ai/api/v1/"), OPENAI_DEFAULT_URL), "https://openrouter.ai/api/v1/chat/completions");
+        assert_eq!(chat_completions_url(Some("  "), OPENAI_DEFAULT_URL), OPENAI_DEFAULT_URL);
+        assert_eq!(chat_completions_url(None, LITELLM_DEFAULT_URL), LITELLM_DEFAULT_URL);
     }
 }
