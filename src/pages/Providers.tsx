@@ -12,9 +12,16 @@ import type { ProviderConnection } from "../lib/types";
 import { Field, TextInput, Button, Badge } from "../components/ui/controls";
 import { useToast } from "../lib/toast";
 
-const META: Record<string, { label: string; sub: string; keyHint?: string; modelHint: string }> = {
+const META: Record<string, { label: string; sub: string; keyHint?: string; modelHint: string; apiBaseHint?: string }> = {
   anthropic: { label: "Claude (Anthropic)", sub: "console.anthropic.com", keyHint: "sk-ant-…", modelHint: "claude-opus-4-8" },
   openai: { label: "OpenAI", sub: "platform.openai.com", keyHint: "sk-…", modelHint: "gpt-4o" },
+  litellm: {
+    label: "LiteLLM",
+    sub: "OpenAI-compatible proxy / gateway",
+    keyHint: "(optional) gateway key",
+    modelHint: "anthropic/claude-opus-4-8",
+    apiBaseHint: "http://localhost:4000",
+  },
   "claude-cli": { label: "Claude Code CLI", sub: "local `claude` — uses your Claude login", modelHint: "(optional) claude-opus-4-8" },
   "codex-cli": { label: "Codex CLI", sub: "local `codex` — uses your ChatGPT/OpenAI login", modelHint: "(optional) model id" },
 };
@@ -78,27 +85,35 @@ export function Providers() {
 function ProviderCard({ conn, onChange }: { conn: ProviderConnection; onChange: () => void }) {
   const meta = META[conn.provider];
   const isCli = conn.kind === "cli";
+  const isLitellm = conn.provider === "litellm";
   const [apiKey, setApiKey] = useState("");
   const [modelId, setModelId] = useState(conn.modelId);
+  const [apiBase, setApiBase] = useState(conn.apiBase ?? "");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
   useEffect(() => setModelId(conn.modelId), [conn.modelId]);
+  useEffect(() => setApiBase(conn.apiBase ?? ""), [conn.apiBase]);
 
-  const connected = isCli ? !!conn.modelProfileId : conn.hasKey;
+  // LiteLLM's key is optional, so being connected is tracked by its profile.
+  const connected = isCli || isLitellm ? !!conn.modelProfileId : conn.hasKey;
 
   async function connect() {
     if (isCli && !conn.available) {
       toast.error(`The '${conn.provider === "claude-cli" ? "claude" : "codex"}' CLI wasn't found on PATH`);
       return;
     }
-    if (!isCli && !apiKey.trim()) {
+    if (isLitellm && !modelId.trim()) {
+      toast.error("Enter a LiteLLM model string, e.g. anthropic/claude-opus-4-8");
+      return;
+    }
+    if (!isCli && !isLitellm && !apiKey.trim()) {
       toast.error("Paste an API key first");
       return;
     }
     setBusy(true);
     try {
-      await api.connectProvider(conn.provider, isCli ? "" : apiKey, modelId);
+      await api.connectProvider(conn.provider, isCli ? "" : apiKey, modelId, isLitellm ? apiBase || undefined : undefined);
       setApiKey("");
       toast.success(`${meta.label} ${isCli ? "enabled" : "connected"}`);
       onChange();
@@ -141,8 +156,16 @@ function ProviderCard({ conn, onChange }: { conn: ProviderConnection; onChange: 
       <Field label={isCli ? "Model (optional)" : "Model identifier"} help={`e.g. ${meta.modelHint}`}>
         <TextInput className="input mono" value={modelId} placeholder={isCli ? "CLI default" : ""} onChange={(e) => setModelId(e.target.value)} />
       </Field>
+      {isLitellm && (
+        <Field label="API base URL" help="LiteLLM proxy/gateway root. /chat/completions is appended.">
+          <TextInput className="input mono" placeholder={meta.apiBaseHint} value={apiBase} onChange={(e) => setApiBase(e.target.value)} />
+        </Field>
+      )}
       {!isCli && (
-        <Field label={conn.hasKey ? "Replace API key" : "API key"} help="Stored in the OS keychain.">
+        <Field
+          label={isLitellm ? (conn.hasKey ? "Replace gateway key (optional)" : "Gateway key (optional)") : conn.hasKey ? "Replace API key" : "API key"}
+          help={isLitellm ? "Stored in the OS keychain. Leave blank for a keyless local proxy." : "Stored in the OS keychain."}
+        >
           <TextInput type="password" placeholder={meta.keyHint} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
         </Field>
       )}

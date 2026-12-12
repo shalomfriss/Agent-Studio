@@ -181,9 +181,10 @@ export interface SecretRef {
 }
 
 export interface ProviderConnection {
-  provider: "anthropic" | "openai" | "claude-cli" | "codex-cli";
+  provider: "anthropic" | "openai" | "litellm" | "claude-cli" | "codex-cli";
   kind: "api" | "cli";
   modelId: string;
+  apiBase: string | null;
   hasKey: boolean;
   available: boolean;
   isDefault: boolean;
@@ -364,6 +365,23 @@ export interface WorkflowBody {
   maxConcurrency: number;
 }
 
+/** Full LiteLLM / OpenAI-compatible completion parameters (all optional). */
+export interface ModelParams {
+  temperature?: number | null;
+  maxTokens?: number | null;
+  topP?: number | null;
+  topK?: number | null;
+  frequencyPenalty?: number | null;
+  presencePenalty?: number | null;
+  stop?: string[];
+  seed?: number | null;
+  responseFormat?: "text" | "json_object" | "json_schema" | null;
+  reasoningEffort?: "low" | "medium" | "high" | null;
+  n?: number | null;
+  extraHeaders?: Record<string, string>;
+  extraParams?: JsonObject;
+}
+
 export interface ModelBody {
   id: string;
   name: string;
@@ -373,7 +391,11 @@ export interface ModelBody {
   modelId: string;
   endpointRef: string | null;
   credentialRef: string | null;
+  /** OpenAI-compatible base URL (litellm / custom openai endpoints). */
+  apiBase?: string | null;
   capabilities: { tools: boolean; structuredOutput: boolean; streaming: boolean; reasoning: boolean };
   contextLimit: number;
+  /** Deprecated: use params.temperature. Kept for back-compat. */
   defaultTemperature: number | null;
+  params?: ModelParams;
 }

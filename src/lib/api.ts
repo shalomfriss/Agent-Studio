@@ -180,8 +180,8 @@ export const api = {
     return call("list_providers");
   },
 
-  connectProvider(provider: string, apiKey: string, modelId: string): Promise<void> {
-    return call("connect_provider", { provider, apiKey, modelId });
+  connectProvider(provider: string, apiKey: string, modelId: string, apiBase?: string): Promise<void> {
+    return call("connect_provider", { provider, apiKey, modelId, apiBase: apiBase ?? null });
   },
 
   disconnectProvider(provider: string): Promise<void> {
