@@ -240,11 +240,18 @@ function Skills({ body, set }: { body: AgentBody; set: SetFn }) {
 
 function Tools({ body, set }: { body: AgentBody; set: SetFn }) {
   const available = usePublished("tool");
+  const mcpAvailable = usePublished("mcp");
   const tools = body.tools ?? [];
+  const mcpServers = body.mcpServers ?? [];
   function add(id: string) {
     const t = available.find((x) => x.id === id);
     if (!t || tools.some((k) => k.id === id)) return;
     set({ tools: [...tools, { id, version: t.latestVersion!, scopes: [], approval: "on_write" }] });
+  }
+  function addMcp(id: string) {
+    const m = mcpAvailable.find((x) => x.id === id);
+    if (!m || mcpServers.some((k) => k.id === id)) return;
+    set({ mcpServers: [...mcpServers, { id, version: m.latestVersion!, approval: "never" }] });
   }
   return (
     <div className="form">
@@ -291,6 +298,41 @@ function Tools({ body, set }: { body: AgentBody; set: SetFn }) {
           </div>
         ))}
         {tools.length === 0 && <div className="reflist__empty">No tools granted.</div>}
+      </div>
+
+      <h3 className="form__subtitle">MCP servers</h3>
+      <p className="form__hint">
+        Attach published MCP servers; at run time their tools are discovered and offered to the agent. Only local
+        (stdio) servers run in this build. The approval policy governs the server's tools (they may have side effects).
+      </p>
+      <RefAdder available={mcpAvailable} onAdd={addMcp} label="Attach MCP server" />
+      <div className="reflist">
+        {mcpServers.map((m, i) => (
+          <div key={m.id} className="refrow refrow--tall">
+            <div className="refrow__main">
+              <span className="refrow__name">{mcpAvailable.find((a) => a.id === m.id)?.name ?? m.id}</span>
+              <span className="mono refrow__ver">v{m.version}</span>
+            </div>
+            <Field label="Approval (its tools)">
+              <Select
+                value={m.approval ?? "never"}
+                onChange={(e) => {
+                  const next = [...mcpServers];
+                  next[i] = { ...m, approval: e.target.value as any };
+                  set({ mcpServers: next });
+                }}
+              >
+                <option value="never">Never</option>
+                <option value="on_write">On write</option>
+                <option value="always">Always</option>
+              </Select>
+            </Field>
+            <button className="link link--danger" onClick={() => set({ mcpServers: mcpServers.filter((x) => x.id !== m.id) })}>
+              Remove
+            </button>
+          </div>
+        ))}
+        {mcpServers.length === 0 && <div className="reflist__empty">No MCP servers attached.</div>}
       </div>
     </div>
   );

@@ -238,6 +238,8 @@ export interface AgentBody {
   instructions: string;
   skills: { id: string; version: string; activation: SkillActivation }[];
   tools: { id: string; version: string; scopes: string[]; approval: ToolApproval; timeoutMs?: number }[];
+  /** Attached local MCP servers; their tools are discovered at run time. */
+  mcpServers?: { id: string; version: string; approval?: ToolApproval }[];
   context: { sources: VersionRef[]; maxRetrievedChunks: number };
   memory: { working: boolean; persistent: boolean };
   inputSchema: JsonObject;
