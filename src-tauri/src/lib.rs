@@ -9,6 +9,7 @@ pub mod commands;
 pub mod contracts;
 pub mod db;
 pub mod error;
+pub mod export;
 pub mod policy;
 pub mod provider_connections;
 pub mod registry;
@@ -104,6 +105,8 @@ pub fn run() {
             commands::set_default_provider,
             commands::clear_default_provider,
             commands::test_provider,
+            commands::export_resource,
+            commands::save_text_file,
             commands::create_artifact,
             commands::get_artifact_text,
             commands::delete_artifact,

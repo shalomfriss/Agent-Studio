@@ -462,6 +462,25 @@ pub async fn delete_secret(state: State<'_, AppState>, name: String) -> AppResul
 
 // ---- Artifacts (skill resource files) ----
 
+/// Generate an export artifact (code/markdown/json) for a skill or agent.
+#[tauri::command]
+pub async fn export_resource(
+    state: State<'_, AppState>,
+    id: String,
+    format: String,
+) -> AppResult<crate::export::ExportResult> {
+    crate::export::export(&state.pool, &id, &format).await
+}
+
+/// Write text to a user-chosen absolute path (the save-file dialog supplies it).
+#[tauri::command]
+pub async fn save_text_file(path: String, content: String) -> AppResult<()> {
+    if path.trim().is_empty() {
+        return Err(AppError::bad_request("no path provided"));
+    }
+    std::fs::write(&path, content).map_err(|e| AppError::internal(format!("could not write {path}: {e}")))
+}
+
 #[tauri::command]
 pub async fn create_artifact(
     state: State<'_, AppState>,
