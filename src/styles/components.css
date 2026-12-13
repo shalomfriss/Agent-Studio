@@ -368,6 +368,32 @@
   padding-top: var(--sp-4);
   border-top: var(--border);
 }
+.chiprow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.export__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin: var(--sp-3) 0 var(--sp-2);
+}
+.export__file {
+  color: var(--color-text-muted);
+  font-size: var(--fs-meta);
+}
+.export__actions {
+  display: flex;
+  gap: var(--sp-2);
+}
+.export__preview {
+  max-height: 460px;
+  overflow: auto;
+  white-space: pre;
+}
 .field {
   margin-bottom: var(--sp-4);
 }

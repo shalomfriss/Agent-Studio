@@ -173,6 +173,13 @@ export interface ApprovalRow {
   expiresAt: string;
 }
 
+/** A generated export artifact (skill/agent → file content). */
+export interface ExportResult {
+  filename: string;
+  content: string;
+  language: "markdown" | "python" | "json";
+}
+
 export interface SecretRef {
   name: string;
   description: string | null;

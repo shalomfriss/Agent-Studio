@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { EditorShell, SectionDef } from "../components/EditorShell";
+import { ExportPanel } from "../components/ExportPanel";
 import { Field, TextInput, TextArea, Select, Button } from "../components/ui/controls";
 import { FileDropzone } from "../components/ui/FileDropzone";
 import { useDraft } from "../lib/useDraft";
@@ -18,6 +19,7 @@ const SECTIONS: SectionDef[] = [
   { id: "manifest", label: "Manifest", paths: ["/name", "/slug", "/description", "/activation", "/tags", "/requiredTools"] },
   { id: "resources", label: "Resources", paths: ["/resources"] },
   { id: "tests", label: "Tests", paths: [] },
+  { id: "export", label: "Export", paths: [] },
 ];
 
 export function SkillEditor() {
@@ -92,6 +94,17 @@ export function SkillEditor() {
             Fixtures that verify activation and expected behavior run with the harness in Milestone 2.
           </p>
         </div>
+      )}
+
+      {active === "export" && id && (
+        <ExportPanel
+          id={id}
+          blurb="Export this skill as a portable SKILL.md (YAML frontmatter + instructions) or its raw JSON definition."
+          formats={[
+            { format: "skill_md", label: "SKILL.md", hint: "Markdown + frontmatter" },
+            { format: "json", label: "JSON", hint: "Raw definition" },
+          ]}
+        />
       )}
     </EditorShell>
   );

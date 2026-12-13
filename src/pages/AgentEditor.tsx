@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { EditorShell, SectionDef } from "../components/EditorShell";
+import { ExportPanel } from "../components/ExportPanel";
 import { Field, TextInput, TextArea, Select, Button } from "../components/ui/controls";
 import { JsonEditor } from "../components/ui/JsonEditor";
 import { useDraft } from "../lib/useDraft";
@@ -21,6 +22,7 @@ const SECTIONS: SectionDef[] = [
   { id: "execution", label: "Execution", paths: ["/execution"] },
   { id: "guardrails", label: "Guardrails", paths: ["/policy"] },
   { id: "evaluation", label: "Evaluation", paths: ["/evaluators"] },
+  { id: "export", label: "Export", paths: [] },
 ];
 
 export function AgentEditor() {
@@ -60,6 +62,17 @@ export function AgentEditor() {
       {active === "execution" && <Execution body={body} set={set} />}
       {active === "guardrails" && <Guardrails body={body} set={set} />}
       {active === "evaluation" && <Evaluation body={body} set={set} />}
+      {active === "export" && id && (
+        <ExportPanel
+          id={id}
+          blurb="Generate runnable scaffolding for this agent. Tool bodies are emitted as stubs to implement; the model, instructions (incl. always-on skills) and attached MCP servers are wired in."
+          formats={[
+            { format: "google_adk", label: "Google ADK", hint: "Python — google.adk" },
+            { format: "langchain", label: "LangChain", hint: "Python — langchain / langgraph" },
+            { format: "json", label: "JSON", hint: "Raw definition" },
+          ]}
+        />
+      )}
     </EditorShell>
   );
 }

@@ -12,6 +12,7 @@ import type {
   ArtifactMeta,
   DraftResource,
   HealthReport,
+  ExportResult,
   JsonObject,
   JsonValue,
   PublishResult,
@@ -172,6 +173,16 @@ export const api = {
 
   testModelConnection(id: string): Promise<string> {
     return call("test_model_connection", { id });
+  },
+
+  // ---- Export ----
+
+  exportResource(id: string, format: string): Promise<ExportResult> {
+    return call("export_resource", { id, format });
+  },
+
+  saveTextFile(path: string, content: string): Promise<void> {
+    return call("save_text_file", { path, content });
   },
 
   // ---- Provider connections (API accounts) ----
